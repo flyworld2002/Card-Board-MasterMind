@@ -44,6 +44,7 @@ EMAILRES_RE = re.compile(r"^email_result_([A-Za-z0-9-]+)\.json$", re.I)   # Grok
 RATERES_RE = re.compile(r"^rate_result_([A-Za-z0-9-]+)\.json$", re.I)   # Grok: result of submitting one seller rating
 
 REASON_TEXT = {
+    "new_message": "new seller message",
     "on_order": "on order",
     "held": "held cards",
     "short": "missing cards, no refund yet",
@@ -226,12 +227,49 @@ def ingest_thread(path: str, dry_run: bool = False) -> dict:
     return stats
 
 
+FOLLOW_UP_SQL = """
+WITH today AS (SELECT ((now() AT TIME ZONE 'America/New_York'))::date AS d),
+th AS (
+    SELECT t.order_number,
+           -- the newest date we know for the conversation: the list page's date can be older than its newest message
+           GREATEST(t.last_date, (SELECT max(m.sent_on) FROM tcg_msg_messages m WHERE m.thread_id = t.thread_id)) AS last_day,
+           (SELECT m.direction FROM tcg_msg_messages m WHERE m.thread_id = t.thread_id ORDER BY m."position" DESC LIMIT 1) AS last_dir,
+           EXISTS (SELECT 1 FROM tcg_msg_messages m WHERE m.thread_id = t.thread_id AND m.direction = 'in' AND m.seen_at IS NULL) AS unseen
+    FROM tcg_msg_threads t
+),
+per AS (
+    SELECT th.order_number,
+           bool_or(th.unseen) AS unseen,
+           bool_or(th.last_dir = 'out' AND th.last_day >= today.d - 90) AS waiting,
+           bool_or(th.last_day >= today.d - 30) AS recent
+    FROM th, today GROUP BY th.order_number
+)
+SELECT p.order_number, o.seller,
+       array_remove(ARRAY[CASE WHEN p.unseen THEN 'new_message' END,
+                          CASE WHEN p.waiting THEN 'awaiting_reply' END,
+                          CASE WHEN p.recent THEN 'active_thread' END,
+                          CASE WHEN f.manual AND f.resolved_at IS NULL THEN 'manual' END], NULL) AS reasons
+FROM per p
+JOIN tcg_orders o ON o.order_number = p.order_number
+LEFT JOIN tcg_followups f ON f.order_number = p.order_number
+WHERE (p.unseen OR p.waiting OR p.recent OR (f.manual AND f.resolved_at IS NULL))
+  -- marked Done on the Incoming page: stays out until the seller writes after that day
+  AND (f.resolved_at IS NULL OR EXISTS (SELECT 1 FROM tcg_msg_messages m JOIN tcg_msg_threads t2 ON t2.thread_id = m.thread_id
+                                        WHERE t2.order_number = p.order_number AND m.direction = 'in'
+                                          AND (m.sent_on > f.resolved_at::date OR m.first_seen_at > f.resolved_at)))
+ORDER BY o.ordered_on DESC, p.order_number
+"""
+
+
 def export_follow_up(outbox: str = DEFAULT_OUTBOX) -> int:
-    """Rewrite outbox/follow_up.txt: order number <TAB> seller <TAB> reasons, one line per order."""
+    """Rewrite outbox/follow_up.txt: order number <TAB> seller <TAB> reasons, one line per order.
+    Only orders with a MESSAGE to follow up (Fei, 2026-11-30): an unread seller message, a conversation active in
+    the last 30 days, or one where his message is the last (within 90 days). Grok re-reads these conversations;
+    orders without a conversation (in transit, cancelled...) are left out. Orders marked Done stay out until the
+    seller writes again."""
     with db_cursor() as cur:
         cur.execute("SET LOCAL statement_timeout = '60s'")
-        cur.execute("""SELECT f.order_number, o.seller, f.reasons FROM v_tcg_followups f
-                       JOIN tcg_orders o ON o.order_number = f.order_number ORDER BY o.ordered_on DESC, f.order_number""")
+        cur.execute(FOLLOW_UP_SQL)
         rows = cur.fetchall()
     os.makedirs(outbox, exist_ok=True)
     lines = [f"{r['order_number']}\t{r['seller'] or ''}\t{'; '.join(REASON_TEXT.get(x, x) for x in r['reasons'])}" for r in rows]
