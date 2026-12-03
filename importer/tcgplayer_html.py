@@ -31,7 +31,9 @@ REVERSE_HOLO_OVERRIDE_PATTERNS = {"poke_ball", "master_ball"}
 # "Cosmos Holo" belongs in the Texture axis (textures.code = "cosmos"),
 # not Pattern -- foil_patterns has no matching code for it at all, so it
 # was landing as unmatched free text. Per Fei, 2026-08-27.
-COSMOS_TEXTURE_VARIANTS = {"cosmos holo", "cosmo holo", "cosmos holo v"}
+COSMOS_TEXTURE_VARIANTS = {"cosmos holo", "cosmo holo", "cosmos holo v", "cracked ice holo", "cracked ice"}
+# which texture code each of those TCGplayer finish names becomes (they are textures, not foil patterns)
+TEXTURE_FROM_PATTERN = {"cracked ice holo": "cracked_ice_holo", "cracked ice": "cracked_ice_holo"}   # anything else in the set above = "cosmos"
 
 ORDER_NUM_RE = re.compile(r'[A-F0-9]{8}-[A-F0-9]{6}-[A-F0-9]{5}')
 API_WORKERS = 15  # matches excel_staging.py / market_price_refresh.py's precedent
@@ -452,7 +454,7 @@ def _process_file(html_file: Path, batch_id: str, game_id: str,
         for it in items:
             it["_source_notes"] = _build_source_notes(it)
             if (it.get("foil_pattern") or "").strip().lower() in COSMOS_TEXTURE_VARIANTS:
-                it["texture"] = "cosmos"
+                it["texture"] = TEXTURE_FROM_PATTERN.get((it.get("foil_pattern") or "").strip().lower(), "cosmos")
                 it["foil_pattern"] = None
             code = _resolve_foil_pattern_code(it.get("foil_pattern"), pattern_codes)
             if code:

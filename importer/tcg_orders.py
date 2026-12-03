@@ -46,7 +46,7 @@ from psycopg2.extras import execute_values
 
 from db.connection import db_cursor
 from importer.tcgplayer_html import (
-    COSMOS_TEXTURE_VARIANTS, FOIL_PATTERNS, REVERSE_HOLO_OVERRIDE_PATTERNS,
+    COSMOS_TEXTURE_VARIANTS, TEXTURE_FROM_PATTERN, FOIL_PATTERNS, REVERSE_HOLO_OVERRIDE_PATTERNS,
     REVERSE_HOLO_PATTERN_SETS, _extract_foil_fields, _extract_foil_type,
     _load_foil_pattern_codes, _resolve_foil_pattern_code,
 )
@@ -300,7 +300,7 @@ def parse_orders(html: str, pattern_codes: dict) -> list[dict]:
             foil_type, foil_pattern = _extract_foil_fields(variant, _extract_foil_type(cond))
             texture = None
             if (foil_pattern or "").strip().lower() in COSMOS_TEXTURE_VARIANTS:
-                texture, foil_pattern = "cosmos", None
+                texture, foil_pattern = TEXTURE_FROM_PATTERN.get((foil_pattern or "").strip().lower(), "cosmos"), None
             code = _resolve_foil_pattern_code(foil_pattern, pattern_codes)
             if code:
                 foil_pattern = code
