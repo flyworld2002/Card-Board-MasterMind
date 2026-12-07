@@ -36,6 +36,17 @@ from db.connection import db_cursor
 # Sync-state helpers
 # ══════════════════════════════════════════════════════════════════════════════
 
+# Accounts listed here only pick up sales from the listed eBay item IDs; every
+# other order line on that account is ignored (not recorded, not filed as an
+# issue). Accounts NOT listed pick up everything, as before.
+#   2 = BIGGYFISH2021: only the "Pokemon Scarlet and Violet Base Holo to Ultra
+#   Rare Single Cards 1-198 YOU PICK" variation listing (Fei, 2026-12-07);
+#   its other listings aren't adopted into ebay_listing_map yet.
+ACCOUNT_ITEM_ALLOWLIST: dict[int, set[str]] = {
+    2: {"364198382892"},
+}
+
+
 def _state_key(account_num: int) -> str:
     return f"ebay_orders_last_pull_account_{account_num}"
 
@@ -557,7 +568,14 @@ def pull_orders(account_num: int = 1, since_str: str = None, until_str: str = No
         p("🔍 Fetching orders from eBay...")
         lines = fetch_orders(since=since, until=until, order_ids=order_ids,
                              account_num=account_num)
-        p(f"   → {len(lines)} order line(s)\n")
+        allow = ACCOUNT_ITEM_ALLOWLIST.get(account_num)
+        if allow is not None:
+            skipped = [l for l in lines if l["item_id"] not in allow]
+            lines = [l for l in lines if l["item_id"] in allow]
+            p(f"   → {len(lines)} order line(s) on allowed listing(s) {sorted(allow)}; "
+              f"{len(skipped)} line(s) on other listings ignored")
+        else:
+            p(f"   → {len(lines)} order line(s)\n")
 
         counts = {"recorded": 0, "recorded_with_gap": 0, "duplicate": 0,
                   "unmatched": 0, "insufficient_stock": 0, "pre_inventory": 0,
