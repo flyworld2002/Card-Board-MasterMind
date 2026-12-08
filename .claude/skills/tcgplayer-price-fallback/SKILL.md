@@ -18,7 +18,30 @@ Do not use it as a general price refresh and never to override a price the API
 returned.
 
 Run the normal API refresh first (`python main.py --refresh-market-prices --set "SET NAME"`,
-or the Jobs page). This skill starts after it finishes.
+or the Jobs page — i.e. `POST /api/jobs/market-price-refresh` on the picking
+API, polled via `GET /api/jobs/{job_id}`). This skill starts after it finishes.
+
+**Reading the job's own result first:** its final state is
+`{"total", "done", "failed", "variants_updated"}`. `done == total` with
+`variants_updated: 0` means every card that didn't outright fail got a
+response from the PokemonTCG API with no usable TCGplayer price in it — a
+real, distinct outcome from success, not a bug in the refresh job. This is
+exactly the trigger for this skill. **Confirmed recurring for Delta Reign
+(me6)**: seen 2026-11-15 and again 2026-12-08, `variants_updated: 0` both
+times despite ~85% of cards returning `ok: true`. Before starting the
+browser fallback, you can sanity-check with:
+
+```sql
+select max(mp.updated_at) from card_master cm
+join card_sets cs on cs.id = cm.set_id
+join card_variants cv on cv.card_id = cm.id
+left join market_prices mp on mp.variant_id = cv.id
+where cs.set_code = '<set_code>';
+```
+
+If that's still old, the API refresh wrote nothing (not "overwrote with bad
+data" — just didn't write) and the scope query below will confirm which
+cards need the manual read.
 
 ## Which cards are in scope
 
