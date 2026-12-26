@@ -230,6 +230,10 @@ def cmd_ebay_pullorders(args):
     if needs_attention:
         sys.exit(1)
 
+def cmd_ebay_neworders(args):
+    from importer.ebay_orders_new import compare_orders
+    compare_orders(since_str=args.since, quiet=args.quiet)
+
 def cmd_ebay_backfill_orderids(args):
     from importer.ebay_orders import backfill_order_ids
     backfill_order_ids(
@@ -667,6 +671,8 @@ def main():
         "Default: calls Pokemon TCG API to match cards. "
         "Use --no-api for instant export without API calls."
     ))
+    group.add_argument("--ebay-neworders", action="store_true",
+        help="Compare eBay's new order API with the old one (both accounts; never records sales). Use with --since, --quiet")
     group.add_argument("--ebay-pullorders", action="store_true",
         help="Pull eBay orders and record sales (use --dry-run to preview)")
     group.add_argument("--ebay-backfill-orderids", action="store_true",
@@ -985,6 +991,8 @@ def main():
         cmd_ebay_item(args)    
     elif args.ebay_export:
         cmd_ebay_export(args)
+    elif args.ebay_neworders:
+        cmd_ebay_neworders(args)
     elif args.ebay_pullorders:
         cmd_ebay_pullorders(args)
     elif args.ebay_backfill_orderids:
