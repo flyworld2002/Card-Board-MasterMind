@@ -93,7 +93,7 @@ def cmd_fix_variant(args):
     MATERIALS     = {"metal"}
     SIZES         = {"jumbo"}
     STAMPS        = {"1st_edition", "pokemon_center", "prerelease",
-                     "pokemon_day", "mega_evolution", "prismatic_evolution"}
+                     "pokemon_day", "mega_evolution", "set_stamp"}
     SOURCES       = {"deck_exclusive", "product_exclusive", "box_topper", "stamp_promo"}
 
     v = variant.strip().lower()
@@ -114,7 +114,7 @@ def cmd_fix_variant(args):
         print("  texture:      cosmos, hd_cosmos, galaxy_cosmos")
         print("  material:     metal    |  size: jumbo")
         print("  stamp_type:   1st_edition, pokemon_center, prerelease, "
-              "pokemon_day, mega_evolution, prismatic_evolution")
+              "pokemon_day, mega_evolution, set_stamp")
         print("  source_type:  deck_exclusive, product_exclusive, box_topper, stamp_promo")
         return
 
@@ -148,7 +148,7 @@ def _variant_label(r: dict) -> str:
         "metal": "Metal", "jumbo": "Jumbo",
         "1st_edition": "1st Edition", "pokemon_center": "Pokemon Center",
         "prerelease": "Prerelease", "pokemon_day": "Pokemon Day",
-        "mega_evolution": "Mega Evolution", "prismatic_evolution": "Prismatic Evolution",
+        "mega_evolution": "Mega Evolution", "set_stamp": "Set Stamp",
         "deck_exclusive": "Deck Exclusive", "product_exclusive": "Product Exclusive",
         "box_topper": "Box Topper", "stamp_promo": "Stamp Promo",
     }

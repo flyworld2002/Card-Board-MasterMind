@@ -355,7 +355,7 @@ def parse_variation_name(variation_name: str, listing_title: str = "") -> dict:
         result["source_type"] = "stamp_promo"
         clean_name = re.sub(r'\s*Pok[eé]mon\s+Day\s*\d*', '', clean_name, flags=re.IGNORECASE).strip()
     elif re.search(r'\bPrismatic\s+Evolutions?\s+Stamp\b', clean_name, re.IGNORECASE):
-        result["stamp_type"] = "prismatic_evolution"
+        result["stamp_type"] = "set_stamp"
         result["source_type"] = "stamp_promo"
         clean_name = re.sub(r'\s*\bPrismatic\s+Evolutions?\s+Stamp\b', '', clean_name, flags=re.IGNORECASE).strip()
 
