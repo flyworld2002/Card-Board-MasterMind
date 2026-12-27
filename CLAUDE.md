@@ -136,12 +136,20 @@ across batches (`SUM(quantity - quantity_sold)`) for display/reporting only
 fallback: card-level manual override → set-level config (multiplier +
 floor) → price-tier table (market price → list price) → platform default.
 
-### eBay integration: two separate auth models
+### eBay integration: three separate auth models
 
 - **Trading API (XML)** — `importer/ebay_auth.py`. Auth'n'Auth user tokens
   (`EBAY_ACCOUNT_{N}_TOKEN`, long-lived, no refresh flow). Used for listings
-  import (`importer/ebay.py`) and variation renames
-  (`importer/rename_variation.py`).
+  import (`importer/ebay.py`) and the scheduled price job's pushes
+  (`importer/ebay_pushprices.py`). eBay stops its listing-change calls on
+  2027-06-30.
+- **Listing API (GraphQL), OAuth** — `importer/ebay_listings_new.py`, with
+  `EBAY_ACCOUNT_{N}_LISTING_REFRESH_TOKEN`. Since 2026-12 the web buttons and
+  the `main.py` commands change listings through it: `ebay_push_new.py`
+  (prices, quantities, add/remove/rename a card, pictures),
+  `ebay_create_new.py` (new listing), `ebay_revise_new.py` (title, details,
+  description). These functions only preview unless `dry_run=False`. No SKUs.
+  To rename a live card use the `rename-live-variant` skill.
 - **REST APIs (Finances + Fulfillment), OAuth** — `importer/ebay_finances.py`.
   Uses `EBAY_ACCOUNT_{N}_REFRESH_TOKEN` (~18-month lifespan) to mint
   short-lived access tokens, cached in-process per account per run. Used by
@@ -151,12 +159,12 @@ floor) → price-tier table (market price → list price) → platform default.
   for re-minting a refresh token via the OAuth consent flow when one is
   exposed or expiring.
 
-Both auth models read from the same numbered `EBAY_ACCOUNT_{N}_*` block in
+All of them read from the same numbered `EBAY_ACCOUNT_{N}_*` block in
 `.env`; account discovery for multi-account jobs (e.g. `--ebay-pullpicking`
 with no `--account`) probes `EBAY_ACCOUNT_{N}_REFRESH_TOKEN` from N=1 until
 a gap.
 
-**Known bug:** `rename_variation.py` fails when eBay's
+**Known bug (old rename path, no longer used):** `rename_variation.py` fails when eBay's
 `VariationSpecificsSet` count doesn't match the active variation rows on
 eBay's side — needs a manual fix in Seller Hub when it happens.
 

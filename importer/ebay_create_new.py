@@ -3,7 +3,7 @@ importer/ebay_create_new.py — creates a new eBay listing from a template's que
 and ends a listing.
 
 eBay stops the call importer/ebay_create_listing.py uses on 2027-06-30. This is the replacement: the web app's Create
-listing button uses it since 2026-12-26 (picking_api.py), main.py --ebay-create-listing still uses the old one. The
+listing button uses it since 2026-12-26 (picking_api.py), main.py --ebay-create-listing since 2026-12-27. The
 template checks, prices, quantities, names and database rows are the same as there. No SKUs are sent.
 
     python -m importer.ebay_create_new create --template-id UUID [--account N]

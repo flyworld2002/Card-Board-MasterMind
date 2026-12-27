@@ -2,7 +2,7 @@
 importer/ebay_push_new.py — prices, quantities, pictures, adding and removing a card through eBay's new Listing API.
 
 eBay stops the calls importer/ebay_pushprices.py uses on 2027-06-30. This is the replacement. The web buttons use it since
-2026-12-26 (picking_api.py); the scheduled price job and the main.py commands still use ebay_pushprices.py.
+2026-12-26 (picking_api.py), the main.py commands since 2026-12-27; the scheduled price job still uses ebay_pushprices.py.
 What to push (prices, quantities, order, pictures, database rows) comes from the same functions as before; only the way
 it reaches eBay is new.
 

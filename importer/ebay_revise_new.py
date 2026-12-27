@@ -4,7 +4,7 @@ Listing API. Cards, prices, quantities and pictures are not part of the call (im
 
 eBay stops the call behind ebay_create_listing.revise_listing_metadata() and ebay_descriptions.sync_description() on
 2027-06-30. These are the replacements with the same names and results. The web app's Push metadata live and Push
-description buttons use them since 2026-12-26 (picking_api.py); main.py's commands still use the old ones.
+description buttons use them since 2026-12-26 (picking_api.py), main.py's commands since 2026-12-27.
 
     python -m importer.ebay_revise_new title --template-id UUID --title "NEW TITLE" [--account N]
     python -m importer.ebay_revise_new description --template-id UUID [--account N]

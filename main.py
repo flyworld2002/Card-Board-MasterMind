@@ -298,30 +298,44 @@ def cmd_ebay_recalc_prices(args):
            card_query=getattr(args, 'card', None), dry_run=args.dry_run,
            quiet=args.quiet, allow_decreases=getattr(args, 'allow_decreases', False))
 
+# The commands that change a listing use eBay's new Listing API since 2026-12-27
+# (ebay_push_new / ebay_create_new / ebay_revise_new). The new functions only
+# preview unless told otherwise, so dry_run is always passed.
+# To go back: git show c06fc1b:main.py (same commands on the old API).
+def _ebay_change(command, func, **kwargs):
+    from importer.ebay_push_new import PushError
+    try:
+        result = func(**kwargs)
+    except PushError as e:
+        raise SystemExit(f"{command}: nothing sent: {e}")
+    if result.get("error"):
+        raise SystemExit(f"{command} failed: {result['error']}")
+    return result
+
 def cmd_ebay_pushprices(args):
-    from importer.ebay_pushprices import push_prices
+    from importer.ebay_push_new import push_prices
     if not args.listing_id:
         raise SystemExit("--ebay-pushprices requires --listing-id")
-    push_prices(listing_id=args.listing_id, account_num=args.account,
-                dry_run=args.dry_run, quiet=args.quiet)
+    s = _ebay_change("--ebay-pushprices", push_prices, listing_id=args.listing_id,
+                     account_num=args.account, dry_run=args.dry_run, quiet=args.quiet)
+    if s["stopped"] or s["still_broken"]:
+        raise SystemExit(f"--ebay-pushprices: {s['still_broken']} card(s) not right"
+                         f"{', STOPPED: read logs/ebay_push_new_STOP.txt' if s['stopped'] else ''}\n  "
+                         + "\n  ".join(s["warnings"]))
 
 def cmd_ebay_push_card(args):
-    from importer.ebay_pushprices import push_single_card_live
+    from importer.ebay_push_new import push_card
     if not args.row_id:
         raise SystemExit("--ebay-push-card requires --row-id")
-    result = push_single_card_live(row_id=args.row_id, account_num=args.account,
-                                    dry_run=args.dry_run, quiet=args.quiet)
-    if result.get("error"):
-        raise SystemExit(f"--ebay-push-card failed: {result['error']}")
+    _ebay_change("--ebay-push-card", push_card, row_id=args.row_id,
+                 account_num=args.account, dry_run=args.dry_run, quiet=args.quiet)
 
 def cmd_ebay_remove_card(args):
-    from importer.ebay_pushprices import remove_single_card_live
+    from importer.ebay_push_new import remove_card
     if not args.row_id:
         raise SystemExit("--ebay-remove-card requires --row-id")
-    result = remove_single_card_live(row_id=args.row_id, account_num=args.account,
-                                      dry_run=args.dry_run, quiet=args.quiet)
-    if result.get("error"):
-        raise SystemExit(f"--ebay-remove-card failed: {result['error']}")
+    _ebay_change("--ebay-remove-card", remove_card, row_id=args.row_id,
+                 account_num=args.account, dry_run=args.dry_run, quiet=args.quiet)
 
 def cmd_ebay_stage_picture(args):
     from importer.ebay_pushprices import stage_card_picture
@@ -335,15 +349,17 @@ def cmd_ebay_stage_picture(args):
         raise SystemExit(f"--ebay-stage-picture failed: {result['error']}")
 
 def cmd_ebay_revise_qty(args):
-    from importer.ebay_pushprices import revise_single_variation_qty
+    from importer.ebay_push_new import revise_single_variation_qty
     if not args.platform_listing_id:
         raise SystemExit("--ebay-revise-qty requires --platform-listing-id")
     if args.qty is None:
         raise SystemExit("--ebay-revise-qty requires --qty")
-    result = revise_single_variation_qty(platform_listing_id=args.platform_listing_id, new_qty=args.qty,
-                                          account_num=args.account, dry_run=args.dry_run, quiet=args.quiet)
-    if result.get("error"):
-        raise SystemExit(f"--ebay-revise-qty failed: {result['error']}")
+    result = _ebay_change("--ebay-revise-qty", revise_single_variation_qty,
+                          platform_listing_id=args.platform_listing_id, new_qty=args.qty,
+                          account_num=args.account, dry_run=args.dry_run, quiet=args.quiet)
+    for r in result.get("results", []):
+        if r.get("error"):
+            raise SystemExit(f"--ebay-revise-qty failed: {r['error']}")
 
 def cmd_ebay_list_policies(args):
     from importer.ebay_create_listing import list_business_policies
@@ -377,16 +393,15 @@ def cmd_ebay_set_listing_metadata(args):
 
 def cmd_ebay_revise_listing_metadata(args):
     import json
-    from importer.ebay_create_listing import revise_listing_metadata
+    from importer.ebay_revise_new import revise_listing_metadata
     if not args.template_id:
         raise SystemExit("--ebay-revise-listing-metadata requires --template-id")
     if not args.metadata_json:
         raise SystemExit("--ebay-revise-listing-metadata requires --metadata-json")
     fields = json.loads(args.metadata_json)
-    result = revise_listing_metadata(template_id=args.template_id, account_num=args.account,
-                                      dry_run=args.dry_run, **fields)
-    if result.get("error"):
-        raise SystemExit(f"--ebay-revise-listing-metadata failed: {result['error']}")
+    result = _ebay_change("--ebay-revise-listing-metadata", revise_listing_metadata,
+                          template_id=args.template_id, account_num=args.account,
+                          dry_run=args.dry_run, **fields)
     print(result)
 
 def cmd_ebay_preview_new_listing(args):
@@ -407,14 +422,23 @@ def cmd_ebay_preview_new_listing(args):
         print(f"  {r['card_name']} #{r['card_number']}: {r['reason']}")
 
 def cmd_ebay_create_listing(args):
-    from importer.ebay_create_listing import create_listing
+    from importer.ebay_create_new import create_listing, settle_unfinished
+    from importer.ebay_push_new import push_missing_photos
     if not args.template_id:
         raise SystemExit("--ebay-create-listing requires --template-id")
-    result = create_listing(template_id=args.template_id, account_num=args.account,
-                             dry_run=args.dry_run, quiet=args.quiet)
-    if result.get("error"):
-        raise SystemExit(f"--ebay-create-listing failed: {result['error']}")
+    if not args.dry_run:
+        # an earlier try without a clear answer from eBay comes first, so there is never a second listing
+        unfinished = settle_unfinished(args.template_id, args.account)
+        if unfinished:
+            raise SystemExit(f"--ebay-create-listing: {unfinished}")
+    result = _ebay_change("--ebay-create-listing", create_listing, template_id=args.template_id,
+                          account_num=args.account, dry_run=args.dry_run)
+    for c in result.pop("cards", []):
+        print(f"  {c['name']}: ${c['price']:.2f} x{c['qty']}, {len(c['pictures'])} picture(s)")
     print(result)
+    if result.get("created") and any("picture(s) on eBay" in w for w in result["wrong"]):
+        _ebay_change("--ebay-create-listing (pictures)", push_missing_photos,
+                     listing_id=result["listing_id"], account_num=args.account, dry_run=False)
 
 def cmd_refresh_market_prices(args):
     from importer.market_price_refresh import refresh_market_prices
@@ -524,7 +548,8 @@ def cmd_price_refresh_message(args):
 def cmd_ebay_sync_descriptions(args):
     import os
     from db.connection import db_cursor
-    from importer.ebay_descriptions import resolve_sync_scope, sync_description
+    from importer.ebay_descriptions import resolve_sync_scope
+    from importer.ebay_revise_new import sync_description
 
     scopes_given = sum(bool(x) for x in (args.template_id, args.set, args.era, args.all))
     if scopes_given != 1:
@@ -711,8 +736,9 @@ def main():
         help="Push resolved prices/quantities for one listing via the Listing "
              "Pricing System (resolve_listing_prices() RPC) — see "
              "docs/plans/listing-pricing-system.md. Requires --listing-id. "
-             "Only sends variations that actually changed since the last push, "
-             "and handles 250-cap variation promotion. Use --dry-run to preview.")
+             "Only sends cards whose price or quantity on eBay is not right, "
+             "and adds queued cards that have quantity (250 at most). Use "
+             "--dry-run to preview.")
     group.add_argument("--ebay-push-card", action="store_true",
         help="Push ONE queued roster row live as a brand-new variation on its "
              "listing — does not touch any other variation's price/qty. "
@@ -760,7 +786,7 @@ def main():
              "valid policy IDs. No eBay call, writes only listing_templates.")
     group.add_argument("--ebay-revise-listing-metadata", action="store_true",
         help="Revise listing-level metadata on a listing that's ALREADY LIVE, "
-             "via ReviseFixedPriceItem — the mirror image of "
+             "via the new Listing API — the mirror image of "
              "--ebay-set-listing-metadata for after the fact instead of before "
              "creation. Requires --template-id (must already have a "
              "listing_id) and --metadata-json (same fields as "
@@ -774,13 +800,13 @@ def main():
              "required metadata — read-only, no eBay call. Requires "
              "--template-id. See docs/plans/listing-pricing-system.md.")
     group.add_argument("--ebay-create-listing", action="store_true",
-        help="Create a genuinely NEW eBay listing (AddFixedPriceItem) from a "
+        help="Create a genuinely NEW eBay listing (new Listing API) from a "
              "template's ready queued roster in one batch — the template must "
              "not already have a listing_id (use --ebay-pushprices for an "
              "existing listing instead) and must have complete metadata (see "
              "--ebay-clone-listing-metadata / --ebay-set-listing-metadata). "
-             "Requires --template-id. Use --dry-run to build and inspect the "
-             "request without ever sending it to eBay. See "
+             "Requires --template-id. With --dry-run eBay only checks the "
+             "listing, nothing is created. See "
              "docs/plans/listing-pricing-system.md.")
     group.add_argument("--refresh-market-prices", action="store_true",
         help="Refresh market_prices from the Pokemon TCG API, scoped to one "
@@ -825,7 +851,7 @@ def main():
         help="Render each in-scope template's description_html against "
              "current DB state (family strip / era hub-and-spoke / era "
              "index nav tokens, migration 020) and push via "
-             "ReviseFixedPriceItem if it differs from what was last pushed "
+             "the new Listing API if it differs from what was last pushed "
              "(sha256 hash-gated — unchanged templates are skipped, not "
              "re-sent). Exactly one scope: --template-id / --set NAME / "
              "--era SERIES / --all. --dry-run renders and writes each "
