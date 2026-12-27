@@ -497,6 +497,45 @@ async def stage_card_picture_file_endpoint(
     return result
 
 
+@app.get("/api/tcg/refund-html/{order_number}")
+def tcg_refund_html_endpoint(order_number: str, x_picking_token: str = Header(default="")):
+    """
+    The saved "Order Refund" message page for one order (what got refunded, the seller's note), cleaned the same way
+    as the order page: scripts removed and a Content-Security-Policy that forbids them. Reads only the TCGplayer inbox folder.
+    """
+    if x_picking_token != API_TOKEN:
+        raise HTTPException(status_code=401, detail="bad token")
+    from fastapi.responses import HTMLResponse
+    from importer.tcg_refunds import refund_page_html, RefundPageError
+    try:
+        html = refund_page_html(order_number)
+    except RefundPageError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail)
+    return HTMLResponse(html, headers={
+        "Content-Security-Policy": "default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; font-src https: data:; sandbox",
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+
+
+@app.get("/api/tcg/order-html/{order_number}")
+def tcg_order_html_endpoint(order_number: str, x_picking_token: str = Header(default="")):
+    """
+    The saved TCGplayer page block for one order (from the Dropbox copy Grok saved), cleaned so it is safe to show:
+    scripts removed and a Content-Security-Policy that forbids them. Only order files inside the TCGplayer inbox
+    folder are ever read; the Incoming page opens this from its "refunded" link.
+    """
+    if x_picking_token != API_TOKEN:
+        raise HTTPException(status_code=401, detail="bad token")
+    from fastapi.responses import HTMLResponse
+    from importer.tcg_orders import order_html, OrderHtmlError
+    try:
+        html = order_html(order_number)
+    except OrderHtmlError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail)
+    return HTMLResponse(html, headers={
+        "Content-Security-Policy": "default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; font-src https: data:; sandbox",
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+
+
 @app.get("/api/card-photos/{variant_id}")
 def list_card_photos_endpoint(variant_id: str, x_picking_token: str = Header(default="")):
     """

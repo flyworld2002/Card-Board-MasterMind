@@ -589,6 +589,13 @@ def process_inbox(inbox: str = DEFAULT_INBOX, dry_run: bool = False, keep_days: 
                 note = f"{st['threads_on_page']} threads on the page, {st['tracked']} on tracked orders, {st['unread']} unread"
             elif kind == "thread":
                 st = ingest_thread(f, dry_run)
+                try:                                           # the Refund box on an "Order Refund" thread: what got refunded
+                    from importer.tcg_refunds import ingest_refund_details
+                    rd = ingest_refund_details(f, dry_run)
+                    if rd.get("found"):
+                        log(f"  {name}: {rd['found']} refund(s) with details" + (f" ({rd.get('note')})" if rd.get("note") else ""))
+                except Exception as e:                         # never let this stop the message import
+                    log(f"  {name}: could not read refund details: {e}")
                 seen, saved = st.get("messages"), st.get("new")
                 summary["new_messages"] += st.get("new") or 0
                 note = st.get("error") or (f"thread {st['thread_id']} order {st['order']}: {st['messages']} messages, {st['new']} new"
@@ -700,3 +707,75 @@ def status_report():
                   f" est {r['est_delivery']}" + (f" refund ${r['refund_total']}" if r["refund_total"] else ""))
         cur.execute("SELECT match_status, count(*) AS n FROM tcg_order_lines GROUP BY 1 ORDER BY 1")
         print("lines:", {r["match_status"]: r["n"] for r in cur.fetchall()})
+
+
+# ── A saved copy of one order, for the Incoming page's "refunded" link ──────────────────────────
+
+class OrderHtmlError(Exception):
+    def __init__(self, status: int, detail: str):
+        super().__init__(detail)
+        self.status, self.detail = status, detail
+
+
+_ORDER_HTML_CSS = """
+body{font-family:Arial,Helvetica,sans-serif;margin:0;background:#f4f4f4;color:#222;font-size:14px}
+.cbm-bar{background:#222;color:#fff;padding:10px 16px;font-size:13px}
+.cbm-bar b{color:#ffcf66}
+.cbm-wrap{max-width:1100px;margin:14px auto;padding:0 12px}
+table{border-collapse:collapse;width:100%;background:#fff}
+td,th{border-bottom:1px solid #ddd;padding:6px 8px;text-align:left;vertical-align:top}
+.orderAlert{background:#fff4d6;border:1px solid #e6c46a;padding:8px 12px;margin:10px 0;border-radius:4px}
+a{color:#0b5cad}
+"""
+
+
+def order_html(order_number: str, inbox: str = DEFAULT_INBOX) -> str:
+    """The saved TCGplayer page block for one order, as a standalone page that is safe to show:
+    scripts, frames, forms, event handlers and javascript: links are removed, and a Content-Security-Policy
+    forbids scripts anyway. Only the order's own block is returned (not the other orders on the same list page).
+    Raises OrderHtmlError(404|400) when the order or its file is not available."""
+    order_number = (order_number or "").strip().upper()
+    if not re.fullmatch(ORDER_RE.pattern, order_number):
+        raise OrderHtmlError(400, "not an order number")
+    with db_cursor() as cur:
+        cur.execute("SELECT source_file, seller, ordered_on, refund_total FROM tcg_orders WHERE order_number = %s", (order_number,))
+        row = cur.fetchone()
+    if not row or not row["source_file"]:
+        raise OrderHtmlError(404, "No saved page is recorded for this order.")
+    inbox_dir = os.path.realpath(inbox)
+    path = os.path.realpath(os.path.join(inbox_dir, os.path.basename(row["source_file"])))   # basename + realpath: never leaves the inbox
+    if os.path.dirname(path) != inbox_dir:
+        raise OrderHtmlError(400, "bad file")
+    if not os.path.isfile(path):
+        raise OrderHtmlError(404, f"The saved file {os.path.basename(path)} is no longer in the Dropbox folder.")
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        soup = BeautifulSoup(fh.read(), "html.parser")
+    block = next((w for w in soup.find_all("div", class_="orderWrap") if order_number in w.get_text(" ", strip=True)), None)
+    if block is None:
+        raise OrderHtmlError(404, "The saved file no longer contains this order.")
+    for t in block.find_all(["script", "iframe", "object", "embed", "form", "link", "style", "base", "meta", "noscript"]):
+        t.decompose()
+    for t in block.find_all(True):
+        for a in list(t.attrs):
+            if a.lower().startswith("on") or a.lower() in ("style", "srcdoc"):
+                del t.attrs[a]
+        for a in ("href", "src"):
+            v = t.get(a)
+            if v is None:
+                continue
+            v = v.strip()
+            if re.match(r"(?i)\s*(javascript|data|vbscript):", v):
+                del t.attrs[a]
+            elif v.startswith("//"):
+                t[a] = "https:" + v
+            elif v.startswith("/"):
+                t[a] = "https://www.tcgplayer.com" + v
+        if t.name == "a" and t.get("href"):
+            t["target"], t["rel"] = "_blank", "noopener noreferrer"
+    seen = dt.datetime.fromtimestamp(os.path.getmtime(path)).strftime("%b %d, %Y %I:%M %p")
+    bar = (f"<div class='cbm-bar'>Saved copy of order <b>{order_number}</b> ({row['seller'] or ''}) &middot; "
+           f"from {os.path.basename(path)}, saved {seen}. This is what TCGplayer showed then, not the live page.</div>")
+    csp = "default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; font-src https: data:"
+    return (f"<!doctype html><html><head><meta charset='utf-8'><title>Order {order_number}</title>"
+            f"<meta http-equiv='Content-Security-Policy' content=\"{csp}\"><style>{_ORDER_HTML_CSS}</style></head>"
+            f"<body>{bar}<div class='cbm-wrap'>{block}</div></body></html>")
