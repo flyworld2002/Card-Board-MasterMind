@@ -70,9 +70,15 @@ from pydantic import BaseModel
 
 from importer.ebay_picking import pull_picking
 from importer.ebay_pushprices import (
-    push_prices, push_single_card_live, remove_single_card_live, stage_card_picture,
-    stage_nav_image, revise_single_variation_qty, revise_multiple_variation_qty,
-    pull_live_listing_state, push_card_photo_live,
+    stage_card_picture,
+    stage_nav_image, pull_live_listing_state,
+)
+# Push (prices and quantities), Balance Qty, the photo push and adding/removing one card use eBay's new Listing API
+# since 2026-12-26. To go back: import these six from importer.ebay_pushprices.
+from importer.ebay_push_new import (
+    push_prices,
+    revise_single_variation_qty, revise_multiple_variation_qty, push_card_photo_live,
+    push_card as push_single_card_live, remove_card as remove_single_card_live,
 )
 from importer.ebay_create_listing import (
     list_business_policies, clone_listing_metadata, set_manual_listing_metadata,
@@ -113,42 +119,29 @@ app.add_middleware(
 # nearly-instant re-pull, and both callers get a complete fresh snapshot.
 _pull_lock = threading.Lock()
 
-# Separate lock for price pushes — unrelated to picking, shouldn't block on it.
-_push_prices_lock = threading.Lock()
+# Everything that changes a live listing takes turns (one shared lock since
+# 2026-12-26): the new-API functions read the listing back after a change and
+# stop when anything else on it changed, so another button changing the same
+# listing in those seconds would look like a mistake.
+_change_listing_lock = threading.Lock()
+_push_prices_lock = _change_listing_lock
+_push_card_lock = _change_listing_lock
+_remove_card_lock = _change_listing_lock
+_push_card_photo_lock = _change_listing_lock
+_revise_qty_lock = _change_listing_lock
+_revise_metadata_lock = _change_listing_lock
 
-# Separate again from the general price push — a single-card push touches
-# one specific queued row and shouldn't queue behind a full-listing push
-# (or vice versa) any longer than it has to.
-_push_card_lock = threading.Lock()
-
-# Same reasoning as _push_card_lock — remove is its own action, shouldn't
-# queue behind a push and vice versa.
-_remove_card_lock = threading.Lock()
-
-# Same reasoning again — staging a picture (an EPS upload) shouldn't
+# Own lock — staging a picture (an EPS upload) shouldn't
 # queue behind any of the other actions.
 _stage_picture_lock = threading.Lock()
-
-# Pushing a photo change live for an already-active row is its own
-# Revise call — own lock, same reasoning as _push_card_lock/_remove_card_lock.
-_push_card_photo_lock = threading.Lock()
 
 # Own lock, same reasoning — a nav-image EPS upload is unrelated to
 # per-card picture staging and shouldn't queue behind it.
 _stage_nav_image_lock = threading.Lock()
 
-# Balance Qty fires several of these in a row (one per listing being
-# rebalanced) — its own lock so it doesn't contend with unrelated pushes,
-# but each individual revise call still serializes against any other
-# concurrent qty revision.
-_revise_qty_lock = threading.Lock()
-
 # Creating a brand-new listing (AddFixedPriceItem) is its own action —
 # own lock, same reasoning as every other write endpoint here.
 _create_listing_lock = threading.Lock()
-
-# Revising an already-live listing's metadata — own lock, same reasoning.
-_revise_metadata_lock = threading.Lock()
 
 
 class PushPricesRequest(BaseModel):

@@ -159,6 +159,32 @@ Check the picture is attached (open the listing, or look for the new text in
   harmless for buyers but it is the kind of leftover behind the `rename_variation`
   count-mismatch bug, so mention it in the report.
 
+## The same steps on eBay's new API (built 2026-12-26, not the default yet)
+
+eBay stops the calls behind `--ebay-remove-card` / `--ebay-push-card` on
+2027-06-30. The replacements do the same job with the same DB writes. Use them
+only after Fei says to switch (or asks for them); until then use Steps 1 and 3 as
+written above. Step 2 (SQL) and Step 4 stay the same.
+
+```bash
+python -m importer.ebay_push_new remove-card --row-id <ROW_ID> [--account N]          # preview
+python -m importer.ebay_push_new remove-card --row-id <ROW_ID> [--account N] --send   # Step 1
+python -m importer.ebay_push_new push-card --row-id <NEW_ROW_ID> [--account N] --send # Step 3
+```
+
+- `--send` saves the listing to `logs/`, sends one change, reads the listing back
+  and compares every card, price, quantity, picture and the name order. If a card
+  that was not meant to change did, it writes `logs/ebay_push_new_STOP.txt` and
+  sends nothing more until that file is deleted: show Fei the file first.
+- The old name does not linger: name list and picture go with the card.
+- Shorter: `rename --row-id <ROW_ID> --name "NEW NAME" [--send]` replaces Steps 1-3
+  in one change. The card is never off the listing, keeps its live price, quantity,
+  picture and place, and stays the same roster row (live-tested 2026-12-26).
+- Changing the name in place is refused by the new API, so eBay sees a new card:
+  **its sold count restarts at 0 and renaming back does not restore it.** Tell Fei
+  how many sales a card has before renaming it. The listing's total is not affected.
+- Listings where a card has a SKU are refused (no listing has any now).
+
 ## Report
 
 Per card: old text -> new text, price, quantity. List first any card that
