@@ -35,6 +35,7 @@ with db_cursor() as c:
                        (SELECT count(*) FROM inventory i WHERE i.variant_id=v.id) ever,
                        coalesce((SELECT on_order_qty FROM v_tcg_on_order o WHERE o.variant_id=v.id),0) oo,
                        coalesce((SELECT sum(quantity_sold) FROM sales s WHERE s.variant_id=v.id AND s.sold_at>now()-interval '120 days'),0) s120,
+                       EXISTS (SELECT 1 FROM platform_listings pl WHERE pl.variant_id=v.id AND pl.status IN ('active','out_of_stock')) listed,
                        (SELECT market_price FROM market_prices mp WHERE mp.variant_id=v.id AND mp.condition IN ('Near Mint','NM') ORDER BY updated_at DESC LIMIT 1) mk
                      FROM tcg_products tp JOIN card_variants v ON v.id=tp.variant_id JOIN card_master cm ON cm.id=tp.card_id
                      WHERE tp.product_id=%s""", (int(pid),))
@@ -58,14 +59,17 @@ with db_cursor() as c:
                 continue
             q = 0; ceil = 0.0; why = ""
             SNORLAX_DIME = bool(re.match(r"^(hop's )?snorlax", v["cname"] or "", re.I)) and price <= 0.10
+            KANDA_SABLEYE = (v["cname"] == 'Sableye' and str(v["cn"]).lstrip('0') == '60' and 'Delta' in (v.get('sn') or v['set_label'] or ''))
             LUGIA_NICKEL = bool(re.match(r"^lugia", v["cname"] or "", re.I)) and price <= 0.05
-            if LUGIA_NICKEL:
+            if KANDA_SABLEYE and mk and price <= mk*1.06:
+                ceil = round(mk*1.06,2); q = av; why = "Shinji Kanda Sableye: no limit"
+            elif LUGIA_NICKEL:
                 ceil = 0.05; q = av; why = "Lugia at 5 cents or under: buy every one"
             elif SNORLAX_DIME:
                 ceil = 0.10; q = 4; why = "Snorlax at 10 cents or under (any card)"
             elif have == 0:
                 ceil = round(mk * 1.05 + 1e-9, 2); q = 3 if regular else (2 if mk <= 10 else 1); why = "sold out/never stocked"
-            elif regular and have < 16 and v["s120"] > 0:
+            elif regular and have < 16 and (v["s120"] > 0 or v["listed"]):
                 ceil = round(mk * 0.75 + 1e-9, 2); q = 16 - have; why = "bulk restock"
             elif pat in ("poke_ball",) and have < 16:
                 ceil = round(mk * 1.0 + 1e-9, 2); q = 16 - have; why = "Poke Ball target 16"

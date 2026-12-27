@@ -178,8 +178,10 @@ page and inserted (source 'manual'), never skipped. Full notes: memory file
 
 ## Seller sales count (2026-12-08)
 
-Fei: seller sales count no longer matters (the 100-sale cap is dropped). Keep the
-100% / 0% feedback preference and Near Mint only. When Fei adds one card from a
+CORRECTED 2026-12-08: the 100-sale cap is STILL in force (Fei 12-07: 'under 100 sales'; large sellers
+have bad quality control). His 'I don't really care about sales count' was only about one seller he picked
+himself (Smokebreak). Check sellerRating (100% or 0%) and sellerSales (<=100) BEFORE adding.
+Original note:  When Fei adds one card from a
 seller to the cart himself, scan that seller's whole store page by page.
 
 ## Snorlax at 10 cents or under (2026-12-08)
@@ -205,6 +207,28 @@ Lugia at $0.06-$0.10: mention to Fei.
   Talonflame #14 Perfect Order): RH at $0.25 or below, no limits. Quantity = what the
   seller has, or ~8 for popular Pokemon/cards; not a fixed 4.
 
+
+## Justify the shipping (2026-12-08)
+
+Every seller package in the cart must justify its shipping (~$1.49+). Never leave a 1-3 card
+package. When a specific card brings you to a seller, scan that seller's whole store (page by
+page) to bundle enough wanted cards; if the package still cannot justify its shipping (rule of
+thumb: items roughly 4x the shipping, ~$6+ or ~15+ cards), remove it.
+
+## Shinji Kanda Sableye (2026-12-08)
+
+Delta Reign Sableye #60 (RH and non-holo) is by Shinji Kanda: no stock limit, buy at/under about
+market (RH up to ~$0.34). Still justify each package's shipping.
+
+## What counts as needed: the Sold Out view (2026-12-08)
+
+Use Fei's Sold Out page (`v_sold_out`: cards assigned to live eBay listing rosters with 0 available) and
+cards on active listings that are below the band as the primary restock list. The old '120-day sales'
+filter is only a priority hint, not a gate: 366 of 493 sold-out variants had no sales in 120 days.
+
+## Near Mint filtered store page (2026-12-08)
+
+Scan a seller via `https://www.tcgplayer.com/search/pokemon/product?seller=<key>&productLineName=pokemon&view=grid&ProductTypeName=Cards&Condition=Near+Mint&Language=English` (reached by 'Filter to This Seller', then Product Line = Pokemon). Tiles marked 'Out of Stock' = no NM copy from that seller. With the Condition filter the tile's Market Price is the NM market. The Printing filter is only an existence filter (no RH price). Only Common/Uncommon/Rare cards (multi-variant) need a product-page drill-down for the Normal vs Reverse Holofoil price; all other rarities have one variant, so decide from the tile directly.
 
 ## Safety rule (applies to everything above)
 
