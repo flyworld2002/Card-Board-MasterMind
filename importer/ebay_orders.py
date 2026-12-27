@@ -499,6 +499,41 @@ def retry_open_issues(cur, account: str, dry_run: bool, paid_floor: datetime = N
 # Entry point
 # ══════════════════════════════════════════════════════════════════════════════
 
+def _refresh_live_listings(account_num: int, item_ids, quiet: bool = False) -> None:
+    """After sales are recorded, re-read ONLY the listings that just sold from eBay (read-only).
+
+    Goes through the local picking API (/api/pull-live-listing) so it takes the same lock as pushes
+    and revises -- a refresh can never overwrite pushed_price/pushed_qty halfway through a push.
+    Failures are logged and ignored: the sales are already recorded, and the manual
+    "Refresh live inventory" button still works.
+    """
+    import os
+    import requests
+    token = os.getenv("PICKING_API_TOKEN")
+    port = os.getenv("PICKING_API_PORT", "8765")
+    if not token:
+        print("   (live refresh skipped: PICKING_API_TOKEN not set)")
+        return
+    try:
+        import urllib3
+        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+    except Exception:
+        pass
+    for item_id in sorted(item_ids):
+        try:
+            r = requests.post(f"https://127.0.0.1:{port}/api/pull-live-listing",
+                              json={"listing_id": str(item_id), "account_num": account_num},
+                              headers={"x-picking-token": token}, timeout=120, verify=False)   # loopback: cert is for the tailnet name
+            if r.ok:
+                res = r.json()
+                msg = f"refreshed {len(res.get('refreshed', []))} row(s), not found live: {len(res.get('not_found', []))}"
+            else:
+                msg = f"HTTP {r.status_code} {r.text[:120]}"
+        except Exception as e:
+            msg = f"failed ({type(e).__name__}: {str(e)[:100]})"
+        print(f"   live refresh item {item_id}: {msg}")
+
+
 def pull_orders(account_num: int = 1, since_str: str = None, until_str: str = None,
                 order_ids: list[str] = None, dry_run: bool = False,
                 paid_since_str: str = None, quiet: bool = False) -> bool:
@@ -581,9 +616,12 @@ def pull_orders(account_num: int = 1, since_str: str = None, until_str: str = No
                   "unmatched": 0, "insufficient_stock": 0, "pre_inventory": 0,
                   "cancelled": 0, "cancelled_after_recording": 0, "error": 0}
 
+        affected_items = set()
         for line in lines:
             result = _process_line(cur, line, account, dry_run, paid_floor)
             counts[result] = counts.get(result, 0) + 1
+            if result in ("recorded", "recorded_with_gap") and not dry_run and line.get("item_id"):
+                affected_items.add(str(line["item_id"]))
             if result == "recorded" and not dry_run:
                 card_desc = line.get("_card_desc", "")
                 p(f"  ✅ order {line['order_id']} — {card_desc} "
@@ -611,6 +649,10 @@ def pull_orders(account_num: int = 1, since_str: str = None, until_str: str = No
         # not the ongoing sync.
         if not dry_run and not targeted and not until:
             _set_last_pull(cur, account_num, run_start)
+
+    # Only the listings that just sold: sync our stored live price/qty with eBay (read-only).
+    if not dry_run and affected_items:
+        _refresh_live_listings(account_num, affected_items, quiet=quiet)
 
     needs_attention = bool(counts["unmatched"] or counts["insufficient_stock"]
                            or counts["error"] or counts["cancelled_after_recording"])
