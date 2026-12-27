@@ -3,8 +3,8 @@ importer/ebay_revise_new.py — changes a live listing's title, description and 
 Listing API. Cards, prices, quantities and pictures are not part of the call (importer/ebay_push_new.py does those).
 
 eBay stops the call behind ebay_create_listing.revise_listing_metadata() and ebay_descriptions.sync_description() on
-2027-06-30. These are the replacements with the same names and results, built next to them: no web button uses this file
-yet, the old ones stay in charge until Fei says to switch.
+2027-06-30. These are the replacements with the same names and results. The web app's Push metadata live and Push
+description buttons use them since 2026-12-26 (picking_api.py); main.py's commands still use the old ones.
 
     python -m importer.ebay_revise_new title --template-id UUID --title "NEW TITLE" [--account N]
     python -m importer.ebay_revise_new description --template-id UUID [--account N]
@@ -15,7 +15,9 @@ when it differs from what was sent last.
 Only the details that change are sent (the old call sent every detail from the template). The listing is saved to logs/
 first, the call is sent once, then the listing is read back: the new details must be there and every other detail, card,
 price, quantity and picture must be as before. If not, logs/ebay_push_new_STOP.txt is written, as in ebay_push_new.py.
-The database is written only after the change was seen on eBay. SKUs are never sent.
+Item specifics are added or changed, never removed: a listing often has more on eBay (a list of 30 Characters) than the
+template has saved, and eBay replaces the whole set.
+The database is written only after the change was seen on eBay. SKUs are never sent; a saved one is ignored.
 """
 import argparse
 import hashlib
@@ -27,7 +29,7 @@ import xml.etree.ElementTree as ET
 
 from db.connection import db_cursor
 from importer import ebay_push_new as push
-from importer.ebay import _find, _text
+from importer.ebay import _find, _findall, _text
 from importer.ebay_create_listing import (ALL_METADATA_FIELDS, CONDITION_DESCRIPTOR_NAME, REQUIRED_METADATA_FIELDS,
                                           _load_template, fetch_listing_metadata)
 from importer.ebay_descriptions import render_description
@@ -41,13 +43,33 @@ MAX_DESCRIPTION = 500_000
 def _same(field: str, a, b) -> bool:
     if field == "item_specifics":
         def clean(d):
-            return {k: str(v).strip() for k, v in (d or {}).items() if v}
+            return {k: sorted(str(x).strip() for x in (v if isinstance(v, list) else [v])) for k, v in (d or {}).items() if v}
         return clean(a) == clean(b)
     if field == "description_html":     # eBay may store line breaks and &amp;-style codes a little differently
         def plain(t):
             return re.sub(r"\s+", "", html.unescape(t or ""))
         return plain(a) == plain(b)
     return str(a or "").strip() == str(b or "").strip()
+
+
+def _specifics(item: ET.Element) -> dict:
+    """{name: [every value]}; fetch_listing_metadata keeps only the first value."""
+    box, out = _find(item, "ItemSpecifics"), {}
+    for entry in _findall(box, "NameValueList") if box is not None else []:
+        values = [v.text for v in _findall(entry, "Value") if v.text]
+        if values:
+            out[_text(entry, "Name")] = values
+    return out
+
+
+def _merge_specifics(live: dict, saved: dict) -> dict:
+    """What eBay has now, with the saved values on top. A saved value that is one of several on eBay changes nothing."""
+    out = dict(live)
+    for name, value in saved.items():
+        values = [str(x).strip() for x in (value if isinstance(value, list) else [value]) if x]
+        if values and not set(values) <= set(live.get(name, [])):
+            out[name] = values
+    return out
 
 
 def _cards(item: ET.Element) -> dict:
@@ -77,7 +99,7 @@ def build_input(listing_id: str, new: dict, live: dict) -> dict:
             product["itemCondition"]["conditionDescriptors"] = [
                 {"name": CONDITION_DESCRIPTOR_NAME, "values": [get("condition_descriptor_value")]}]
     if "item_specifics" in new:
-        product["aspects"] = [{"name": n, "values": [str(v)]} for n, v in new["item_specifics"].items() if v]
+        product["aspects"] = [{"name": n, "values": v} for n, v in new["item_specifics"].items()]
     if any(f in new for f in ("item_country", "item_location", "item_postal_code")):
         terms["itemLocation"] = {"country": get("item_country"), "location": get("item_location"),
                                  "postalCode": get("item_postal_code")}
@@ -105,8 +127,6 @@ def _check(fields: dict) -> None:
         raise PushError(f"the title has {len(fields['title'])} characters, eBay allows {MAX_TITLE}")
     if len(fields.get("description_html") or "") > MAX_DESCRIPTION:
         raise PushError(f"the description has {len(fields['description_html'])} characters, eBay allows {MAX_DESCRIPTION}")
-    if fields.get("sku"):
-        raise PushError("SKUs are not sent to eBay")
 
 
 def change_details(listing_id: str, account_num: int, fields: dict, dry_run: bool = True) -> dict:
@@ -115,9 +135,11 @@ def change_details(listing_id: str, account_num: int, fields: dict, dry_run: boo
     if push.STOP_FILE.exists():
         raise PushError(f"stopped earlier because something else changed; read {push.STOP_FILE}, then delete it")
     item, live = fetch_item(listing_id, account_num=account_num), fetch_listing_metadata(listing_id, account_num)
-    cards = _cards(item)
+    cards, live["item_specifics"] = _cards(item), _specifics(item)
+    if fields.get("item_specifics"):
+        fields = {**fields, "item_specifics": _merge_specifics(live["item_specifics"], fields["item_specifics"])}
     # an optional field without a value is left alone on eBay, as the old call did
-    new = {f: v for f, v in fields.items() if f in ALL_METADATA_FIELDS and v and not _same(f, v, live.get(f))}
+    new = {f: v for f, v in fields.items() if f in ALL_METADATA_FIELDS and f != "sku" and v and not _same(f, v, live.get(f))}
     out = {"changed": list(new), "before": {f: live.get(f) for f in new}, "sent": False, "error": None,
            "wrong": [], "unasked": []}
     if dry_run or not new:
@@ -130,7 +152,8 @@ def change_details(listing_id: str, account_num: int, fields: dict, dry_run: boo
         time.sleep(wait)
         try:
             after = fetch_listing_metadata(listing_id, account_num)
-            cards_after = _cards(fetch_item(listing_id, account_num=account_num))
+            item_after = fetch_item(listing_id, account_num=account_num)
+            cards_after, after["item_specifics"] = _cards(item_after), _specifics(item_after)
         except Exception as e:
             print(f"  [{listing_id}] reading it back failed: {type(e).__name__}: {e}")
             continue
@@ -171,13 +194,20 @@ def revise_listing_metadata(template_id: str, account_num: int = 1, dry_run: boo
         if not cols:
             return {**out, "error": "no metadata fields provided to revise"}
         out["listing_id"] = template["listing_id"]
-        r = change_details(template["listing_id"], account_num, {c: fields[c] for c in cols}, dry_run)
+        send = {c: fields[c] for c in cols}
+        if send.get("description_html"):    # buyers must see the filled-in blocks, never the {{codes}}
+            send["description_html"] = render_description({**template, "description_html": fields["description_html"]}, cur)
+        r = change_details(template["listing_id"], account_num, send, dry_run)
         out.update(changed_on_ebay=r["changed"], before=r["before"])
         if dry_run:
             return out
         if not r["wrong"]:
             cur.execute(f"UPDATE listing_templates SET {', '.join(f'{c} = %s' for c in cols)}, updated_at = now() WHERE id = %s",
                         [json.dumps(fields[c]) if c == "item_specifics" else fields[c] for c in cols] + [template_id])
+            if send.get("description_html"):
+                cur.execute("UPDATE listing_templates SET description_live_html = %s, pushed_description_hash = %s, "
+                            "description_pushed_at = now() WHERE id = %s",
+                            (send["description_html"], hashlib.sha256(send["description_html"].encode("utf-8")).hexdigest(), template_id))
             out.update(revised=True, fields=cols)
     problem = _problem(r)
     return {**out, "error": problem} if problem else out

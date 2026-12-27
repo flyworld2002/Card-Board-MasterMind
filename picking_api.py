@@ -85,10 +85,12 @@ from importer.ebay_push_new import (
 from importer.ebay_create_new import create_listing, settle_unfinished
 from importer.ebay_create_listing import (
     list_business_policies, clone_listing_metadata, set_manual_listing_metadata,
-    revise_listing_metadata, preview_new_listing, ALL_METADATA_FIELDS,
+    preview_new_listing, ALL_METADATA_FIELDS,
 )
+# Push metadata live and Push description too. To go back: git show 3afb7cf:picking_api.py (imports).
+from importer.ebay_revise_new import revise_listing_metadata, sync_description
 from importer.ebay_descriptions import (
-    preview_description, sync_description, list_description_sections,
+    preview_description, list_description_sections,
     list_description_sections_full, create_description_section,
     update_description_section, delete_description_section,
 )
@@ -816,11 +818,13 @@ def set_listing_metadata_endpoint(body: SetListingMetadataRequest,
 def revise_listing_metadata_endpoint(body: ReviseListingMetadataRequest,
                                       x_picking_token: str = Header(default="")):
     """
-    Revises listing-level metadata on a listing that's ALREADY LIVE, via
-    ReviseFixedPriceItem — the mirror image of /api/listing-metadata/manual
-    for after the fact instead of before creation. Own lock, same
-    reasoning as every other write endpoint here. body.dry_run builds and
-    returns the request without sending it.
+    Revises listing-level metadata on a listing that's ALREADY LIVE (new
+    Listing API) — the mirror image of /api/listing-metadata/manual for
+    after the fact instead of before creation. Only what differs from eBay
+    is sent, then the listing is read back. The description goes out
+    rendered, a saved SKU is ignored, and item specifics that are only on
+    eBay stay. body.dry_run returns changed_on_ebay (the fields that would
+    change) without sending anything.
     """
     if x_picking_token != API_TOKEN:
         raise HTTPException(status_code=401, detail="bad token")
@@ -996,14 +1000,13 @@ def description_sync_endpoint(template_id: str, body: DescriptionSyncRequest,
     """
     Renders the template's description_html against current DB state and,
     if it differs from what was last pushed (sha256 hash-gated), pushes it
-    live via ReviseFixedPriceItem. body.dry_run returns {changed,
+    live (new Listing API). body.dry_run returns {changed,
     rendered_html} without touching eBay or the DB, so the UI confirm
     dialog can show what's about to go live. Shares _revise_metadata_lock
     with /api/listing-metadata/revise rather than its own lock — both
-    ultimately call the same ReviseFixedPriceItem XML-build core against
-    the same listing_templates row (build_revise_item_xml()), so they need
-    to be mutually exclusive with EACH OTHER, not just with themselves, to
-    avoid a lost-update race on that row. Deliberately NOT reusing
+    change the same listing and the same listing_templates row, so they
+    need to be mutually exclusive with EACH OTHER, not just with
+    themselves, to avoid a lost-update race. Deliberately NOT reusing
     /api/listing-metadata/revise — that endpoint's semantics write
     description_html back, which is correct for hand-edited fields and
     wrong for rendered output (description_html is the authored SOURCE,
