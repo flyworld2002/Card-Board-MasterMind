@@ -662,6 +662,31 @@ def push_card_photo_live(row_id: str, account_num: int = 1, dry_run: bool = True
     return {**out, "error": error} if error else out
 
 
+def push_missing_photos(listing_id: str, account_num: int = 1, dry_run: bool = True) -> dict:
+    """Sends, in one change, the saved pictures of every active card whose pictures on eBay are not the saved ones.
+    Used after a new listing came up without some of its pictures."""
+    out = {"listing_id": listing_id, "dry_run": dry_run, "missing": [], "pushed": 0, "error": None}
+    item = fetch_item(listing_id, account_num=account_num)
+    before, photos = snapshot(item), {}
+    with db_cursor() as cur:
+        cur.execute("SELECT lca.eps_picture_url, lca.card_photo_id, pl.external_id FROM listing_card_assignments lca "
+                    "JOIN platform_listings pl ON pl.id = lca.platform_listing_id "
+                    "WHERE pl.listing_id = %s AND pl.status = 'active' AND lca.status = 'active'", (listing_id,))
+        for row in cur.fetchall():
+            name, urls = (row["external_id"] or "").strip(), resolve_photo_urls(cur, row)
+            if name in before["cards"] and urls and all(urls) and [_picture_key(u) for u in urls] != before["pictures"].get(name, []):
+                photos[name] = urls
+    out["missing"] = list(photos)
+    if photos and not dry_run:
+        r = send_checked(listing_id, account_num, item, make_change(photos=photos))
+        out["pushed"] = len(set(photos) & set(r["confirmed"]))
+        out["error"] = "; ".join([*([r["error"]] if r["error"] else []), *r["wrong"],
+                                  *(f"NOT ASKED FOR: {u}" for u in r["unasked"])]) or None
+    print(f"[{listing_id}] pictures: {len(photos)} card(s) without the saved ones, {out['pushed']} sent"
+          + (f"; {out['error']}" if out["error"] else ""))
+    return out
+
+
 def revise_multiple_variation_qty(listing_id: str, changes: list[dict], account_num: int = 1, dry_run: bool = True,
                                   quiet: bool = False) -> dict:
     """Balance Qty: sets the quantity, and the price when new_price is given, of cards that are live on ONE listing.

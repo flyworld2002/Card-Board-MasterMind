@@ -2,9 +2,9 @@
 importer/ebay_create_new.py — creates a new eBay listing from a template's queued cards through eBay's new Listing API,
 and ends a listing.
 
-eBay stops the call importer/ebay_create_listing.py uses on 2027-06-30. This is the replacement, built next to it: no web
-button uses it yet, ebay_create_listing.py stays in charge until Fei says to switch. The template checks, prices,
-quantities, names and database rows are the same as there. No SKUs are sent.
+eBay stops the call importer/ebay_create_listing.py uses on 2027-06-30. This is the replacement: the web app's Create
+listing button uses it since 2026-12-26 (picking_api.py), main.py --ebay-create-listing still uses the old one. The
+template checks, prices, quantities, names and database rows are the same as there. No SKUs are sent.
 
     python -m importer.ebay_create_new create --template-id UUID [--account N]
     python -m importer.ebay_create_new finish --template-id UUID [--account N]
@@ -19,7 +19,8 @@ How a listing is created:
   3. one createListing call with every card and every picture
   4. the listing is read back and compared, the database is written, the plan file is removed
 The call is never sent twice. When eBay gave no clear answer, or the database could not be written, the plan file stays and
-blocks another create for that template; `finish` looks for the listing on eBay and writes the database.
+blocks another create for that template; `finish` looks for the listing on eBay and writes the database. The web button
+runs `finish` by itself when it is pressed again (settle_unfinished).
 """
 import argparse
 import json
@@ -317,6 +318,18 @@ def finish_create(template_id: str, account_num: int = 1) -> dict:
     path.unlink()
     print("eBay did not create the listing; it can be created again now")
     return {"template_id": template_id, "created": False, "error": None}
+
+
+def settle_unfinished(template_id: str, account_num: int = 1) -> str | None:
+    """Finishes an earlier create that got no clear answer. None: nothing in the way, a new listing can be created.
+    Otherwise the text to show instead of creating one."""
+    if not _plan_file(template_id).exists():
+        return None
+    r = finish_create(template_id, account_num)
+    if r["created"]:
+        return (f"the earlier try did go through: eBay listing {r['listing_id']} exists with {r['ready_count']} card(s) and is "
+                "recorded now, reload the page")
+    return r["error"] and f"an earlier try got no clear answer from eBay, so no second listing is made: {r['error']}"
 
 
 def end_listing(listing_id: str, account_num: int = 1, reason: str = "NOT_AVAILABLE", dry_run: bool = True) -> dict:

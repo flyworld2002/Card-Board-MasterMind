@@ -79,11 +79,13 @@ from importer.ebay_push_new import (
     push_prices,
     revise_single_variation_qty, revise_multiple_variation_qty, push_card_photo_live,
     push_card as push_single_card_live, remove_card as remove_single_card_live,
+    push_missing_photos,
 )
+# Creating a listing too. To go back: git show 71389f0:picking_api.py (import, create_listing_endpoint).
+from importer.ebay_create_new import create_listing, settle_unfinished
 from importer.ebay_create_listing import (
     list_business_policies, clone_listing_metadata, set_manual_listing_metadata,
-    revise_listing_metadata, preview_new_listing, create_listing,
-    push_all_photos_for_template, ALL_METADATA_FIELDS,
+    revise_listing_metadata, preview_new_listing, ALL_METADATA_FIELDS,
 )
 from importer.ebay_descriptions import (
     preview_description, sync_description, list_description_sections,
@@ -139,8 +141,8 @@ _stage_picture_lock = threading.Lock()
 # per-card picture staging and shouldn't queue behind it.
 _stage_nav_image_lock = threading.Lock()
 
-# Creating a brand-new listing (AddFixedPriceItem) is its own action —
-# own lock, same reasoning as every other write endpoint here.
+# Creating a brand-new listing is its own action and touches no other
+# listing — own lock.
 _create_listing_lock = threading.Lock()
 
 
@@ -861,43 +863,44 @@ def preview_new_listing_endpoint(template_id: str, account_num: int = 1,
 def create_listing_endpoint(body: CreateListingRequest, background_tasks: BackgroundTasks,
                              x_picking_token: str = Header(default="")):
     """
-    Creates a genuinely NEW eBay listing (AddFixedPriceItem) from a
+    Creates a genuinely NEW eBay listing (new Listing API) from a
     template's ready queued roster in one batch — the first-ever write
     to eBay for a listing that doesn't exist yet, as opposed to every
     other endpoint in this file, which only ever revises one that
     already does. Own lock, same reasoning as every other write endpoint
-    here. --dry-run (body.dry_run) builds and returns the full request
-    without ever sending it to eBay.
+    here. With dry_run eBay only checks the listing; nothing is created.
 
-    Pictures are pushed AFTER this responds, as a background task
-    (2026-09-18) — create_listing() itself no longer pushes them inline.
-    A 137-picture push took long enough, sequentially, that it blew past
-    the browser's fetch() timeout when it ran inside this same request;
-    the listing came up live with zero pictures and no visible error.
-    Scheduling it as a background task lets the (fast) listing creation
-    respond immediately while pictures land afterward on their own time.
+    All pictures go in the same call (since 2026-12-26) and the listing is
+    read back. "wrong" lists what is not as planned; when pictures are among
+    it they are sent again in one background change.
+
+    A create that got no clear answer from eBay (timeout) is settled first
+    when the button is pressed again, so there is never a second listing.
     """
     if x_picking_token != API_TOKEN:
         raise HTTPException(status_code=401, detail="bad token")
 
     with _create_listing_lock:
         try:
-            result = create_listing(template_id=body.template_id, account_num=body.account_num,
-                                     dry_run=body.dry_run, quiet=True)
+            unfinished = settle_unfinished(body.template_id, body.account_num)
+            result = {"error": unfinished} if unfinished else create_listing(
+                template_id=body.template_id, account_num=body.account_num, dry_run=body.dry_run)
         except Exception as e:
             raise HTTPException(status_code=502, detail=f"create failed: {e}")
 
     if result.get("error"):
         raise HTTPException(status_code=400, detail=result["error"])
 
-    if result.get("created") and not body.dry_run:
-        background_tasks.add_task(
-            push_all_photos_for_template, template_id=body.template_id,
-            account_num=body.account_num, quiet=True, remove_main=True,
-        )
+    if result.get("created") and any("picture(s) on eBay" in w for w in result["wrong"]):
+        background_tasks.add_task(_send_missing_photos, result["listing_id"], body.account_num)
         result["pictures_scheduled"] = True
 
     return result
+
+
+def _send_missing_photos(listing_id: str, account_num: int) -> None:
+    with _push_card_photo_lock:
+        push_missing_photos(listing_id, account_num, dry_run=False)
 
 
 @app.get("/api/description-presets")
