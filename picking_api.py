@@ -13,6 +13,7 @@ so this can no longer serve plain HTTP. The frontend calls it with a
 shared-secret header; each endpoint runs the corresponding importer
 function and returns a summary — this service never serves card data
 itself, everything else still goes through Supabase directly.
+Exception: the Scans page's pictures (scan files stay on this PC).
 
 .env additions:
     PICKING_API_TOKEN=<any long random string>   # required
@@ -62,6 +63,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
+from uuid import UUID
 
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, FastAPI, File, Form, Header, HTTPException, UploadFile
@@ -99,6 +101,7 @@ from importer.market_price_refresh import refresh_market_prices
 from importer.excel_staging import import_from_excel
 from importer.tcgplayer_html import import_from_html
 from importer.card_photos import list_card_photos, create_card_photo, assign_card_photo
+from importer.scan_files import rename_sent_scans
 
 load_dotenv()
 
@@ -1230,6 +1233,75 @@ def accounts_endpoint(x_picking_token: str = Header(default="")):
         raise HTTPException(status_code=401, detail="bad token")
     from importer.ebay_auth import list_accounts
     return {"accounts": list_accounts()}
+
+
+# Scan pictures for the web app's Scans page. The scans stay on this PC (no online copies);
+# this only hands out a smaller JPEG of a file that is really inside card-scans/.
+_SCANS_DIR = Path(__file__).resolve().parent.parent / "card-scans"
+_REF_DIR = Path(__file__).resolve().parent.parent / "card-recognition" / "data" / "images"
+
+
+def _small_jpeg(folder: Path, name: str, size: int, suffixes: set[str], box: str = ""):
+    import io
+    from fastapi.responses import Response
+    from PIL import Image, ImageOps
+    folder = folder.resolve()
+    try:
+        path = (folder / name).resolve()
+        ok = path.is_relative_to(folder) and path.suffix.lower() in suffixes and path.is_file()
+    except (OSError, ValueError):
+        ok = False
+    if not ok:
+        raise HTTPException(status_code=404, detail="picture not found on the PC")
+    size = max(100, min(size, 2000))
+    x0, y0, x1, y1 = 0.0, 0.0, 1.0, 1.0            # the part to show, as parts of the picture
+    if box:
+        try:
+            x0, y0, x1, y1 = (float(v) for v in box.split(","))
+        except ValueError:
+            raise HTTPException(status_code=422, detail="bad box")
+        if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1):
+            raise HTTPException(status_code=422, detail="bad box")
+    try:
+        with Image.open(path) as im:
+            need = int(size / max(x1 - x0, y1 - y0))
+            im.draft("RGB", (need, need))          # decodes big JPEGs much faster
+            im = ImageOps.exif_transpose(im).convert("RGB")
+            if box:
+                w, h = im.size
+                im = im.crop((int(x0 * w), int(y0 * h), max(int(x1 * w), int(x0 * w) + 1), max(int(y1 * h), int(y0 * h) + 1)))
+            im.thumbnail((size, size))
+            out = io.BytesIO()
+            im.save(out, "JPEG", quality=85)
+    except OSError:
+        raise HTTPException(status_code=422, detail="this picture file cannot be opened")
+    return Response(out.getvalue(), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+
+@app.get("/api/scan-picture")
+def scan_picture_endpoint(path: str, size: int = 500, box: str = "", x_picking_token: str = Header(default="")):
+    """One scan, by card_scans.file_path (below card-scans/); box "left,top,right,bottom" (0 to 1) shows only the card."""
+    if x_picking_token != API_TOKEN:
+        raise HTTPException(status_code=401, detail="bad token")
+    return _small_jpeg(_SCANS_DIR, path, size, {".jpg", ".jpeg", ".png", ".tif", ".tiff"}, box)
+
+
+@app.post("/api/scan-names/{batch_id}")
+def scan_names_endpoint(batch_id: UUID, x_picking_token: str = Header(default="")):
+    """Give the files of the sent cards of one stack a readable name."""
+    if x_picking_token != API_TOKEN:
+        raise HTTPException(status_code=401, detail="bad token")
+    return rename_sent_scans(str(batch_id))
+
+
+@app.get("/api/scan-reference/{ref_id}")
+def scan_reference_endpoint(ref_id: str, size: int = 500, x_picking_token: str = Header(default="")):
+    """The recognition program's own reference picture (e.g. "mep-19"), for cards without a picture in the database."""
+    if x_picking_token != API_TOKEN:
+        raise HTTPException(status_code=401, detail="bad token")
+    import re
+    name = f"{ref_id.rsplit('-', 1)[0]}/{re.sub(r'[^A-Za-z0-9_-]', '_', ref_id)}.img"
+    return _small_jpeg(_REF_DIR, name, size, {".img"})
 
 
 @app.get("/api/picking/health")
