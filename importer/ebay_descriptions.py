@@ -17,6 +17,7 @@ import hashlib
 import re
 
 from db.connection import db_cursor
+from importer import listing_description
 from importer.ebay import _post
 from importer.ebay_auth import get_user_token
 from importer.ebay_create_listing import (
@@ -587,6 +588,8 @@ def render_description(template: dict, cur, source_html: str | None = None) -> s
     source = source_html if source_html is not None else (template.get("description_html") or "")
     if not source:
         return source
+    if source.strip() == listing_description.TOKEN:
+        return listing_description.build(template["id"], cur)
 
     theme = _load_theme(cur, template.get("theme_key") or "default")
     simple = _render_simple_tokens(cur, template)
