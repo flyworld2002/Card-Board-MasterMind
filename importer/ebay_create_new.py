@@ -37,7 +37,7 @@ from importer.ebay_create_listing import (CONDITION_DESCRIPTOR_NAME, DEFAULT_SPE
                                           _load_template)
 from importer.ebay_listing_sync import _render_variation_name
 from importer.ebay_listings_new import GRAPHQL_URL, fetch_active_listings_new
-from importer.ebay_push_new import LOGS, MAX_CARDS, READ_BACK_WAITS, PushError, _token, snapshot
+from importer.ebay_push_new import LOGS, MAX_CARDS, READ_BACK_WAITS, PushError, _qty_for_new_card, _token, snapshot
 from importer.ebay_variations_xml import EBAY_VARIATION_VALUE_MAX_LEN, fetch_item
 
 MAX_TITLE = 80
@@ -145,10 +145,10 @@ def _plan(cur, template_id: str, platform: str) -> tuple[dict, list[dict], list]
     cur.execute("SELECT * FROM resolve_listing_prices(%s, NULL, %s)", (platform, template_id))
     queued = [dict(r) for r in cur.fetchall() if r["status"] == "queued"]
     cards = [{"row_id": str(r["row_id"]), "variant_id": str(r["variant_id"]), "price": round(float(r["resolved_price"] or 0), 2),
-              "qty": int(r["available_qty"]), "pictures": resolve_photo_urls(cur, r),
+              "qty": _qty_for_new_card(r), "pictures": resolve_photo_urls(cur, r),
               "name": r["custom_name"] or _render_variation_name(cur, r["variant_id"], template_id)}
-             for r in queued if r["available_qty"]]
-    not_ready = [r for r in queued if not r["available_qty"]]
+             for r in queued if _qty_for_new_card(r) > 0]
+    not_ready = [r for r in queued if _qty_for_new_card(r) < 1]
     if not cards:
         raise PushError(f"no ready cards to create a listing with ({len(not_ready)} queued but 0 available quantity)")
     # {{auto_description}} and other placeholders become the real page
