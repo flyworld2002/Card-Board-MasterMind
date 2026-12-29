@@ -36,15 +36,14 @@ SPECIAL = {
     "ME-HOLO": ("Mega Evolution Holos", "Mega Evolution", "Holo"),
     "ME-EX": ("Mega Evolution ex", "Mega Evolution", "Double Rare"),
     "2023 Classic Decks": ("Pokemon TCG Classic", None, "Classic Deck holos"),
-    "2023 McDonald's": ("McDonald's 2023 Match & Battle", "Scarlet & Violet", "Promos"),
+    "2023 McDonald's": ("McDonald's 2023 Match & Battle", None, "Promos"),
 }
-# buttons that are not a normal set: listing -> (section, words on the button, picture). "sets" = last in its era's sets,
-# "others" = the Others section on every page (Fei, 2026-12-28)
+# buttons that are not a normal set: listing -> (section, words on the button, picture). "sets" = last in its own era's sets only (promos),
+# "others" = the Others section on every page. Mega Evolution Holos gets no button anywhere (Fei, 2026-12-28)
 EXTRAS = {
     "336853381498": ("sets", "Scarlet & Violet Promos", "scarlet-and-violet-black-star-promos"),
-    "335081047848": ("sets", "McDonald's 2023", "mcdonalds-2023"),
     "335336413541": ("others", "Pokemon TCG Classic", "pokemon-tcg-classic"),
-    "336795459681": ("others", "Mega Evolution Holos", "mega-evolution-holos"),
+    "335081047848": ("others", "McDonald's 2023", "mcdonalds-2023"),
 }
 HEADINGS = {"151": "Pokemon 151"}
 SET_ORDER = {"Pokémon GO": 10.5}  # the others take their number from the listing name (SV4.5 -> 4.5)
