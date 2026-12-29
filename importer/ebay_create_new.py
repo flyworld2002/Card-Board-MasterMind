@@ -32,6 +32,7 @@ import requests
 from db.connection import db_cursor
 from importer.card_photos import resolve_photo_urls
 from importer.ebay_auth import get_account_name
+from importer.ebay_descriptions import render_description
 from importer.ebay_create_listing import (CONDITION_DESCRIPTOR_NAME, DEFAULT_SPECIFIC_NAME, REQUIRED_METADATA_FIELDS,
                                           _load_template)
 from importer.ebay_listing_sync import _render_variation_name
@@ -150,6 +151,8 @@ def _plan(cur, template_id: str, platform: str) -> tuple[dict, list[dict], list]
     not_ready = [r for r in queued if not r["available_qty"]]
     if not cards:
         raise PushError(f"no ready cards to create a listing with ({len(not_ready)} queued but 0 available quantity)")
+    # {{auto_description}} and other placeholders become the real page
+    template = {**template, "description_html": render_description(template, cur)}
     check_plan(template, cards)
     return template, cards, not_ready
 

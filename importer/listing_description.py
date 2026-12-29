@@ -37,6 +37,7 @@ SPECIAL = {
     "ME-EX": ("Mega Evolution ex", "Mega Evolution", "Double Rare"),
     "2023 Classic Decks": ("Pokemon TCG Classic", None, "Classic Deck holos"),
     "2023 McDonald's": ("McDonald's 2023 Match & Battle", None, "Promos"),
+    "Pokemon - Pikachu": ("Pikachu", None, "30th Celebration, 151, Promos and more"),
 }
 # buttons that are not a normal set: listing -> (section, words on the button, picture). "sets" = last in its own era's sets only (promos),
 # "others" = the Others section on every page. Mega Evolution Holos gets no button anywhere (Fei, 2026-12-28)
