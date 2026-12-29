@@ -9,7 +9,7 @@ Rules agreed with Fei (2026-12):
     shipping AND has the offer on eBay
   - no card types, artists, returns line or logo; no "100% positive feedback" (goes wrong with one bad review)
   - Common listings say the photos are samples, the others that front and back photos show the exact card
-  - links: same set, every other set of the era, the other eras
+  - links: same set, every other set of the era (promo sets last), the other eras, then "Others" (what fits no set)
 
 Preview one or all, writes HTML files only:
     python -m importer.listing_description --out DIR [--listing 336795459681]
@@ -36,7 +36,15 @@ SPECIAL = {
     "ME-HOLO": ("Mega Evolution Holos", "Mega Evolution", "Holo"),
     "ME-EX": ("Mega Evolution ex", "Mega Evolution", "Double Rare"),
     "2023 Classic Decks": ("Pokemon TCG Classic", None, "Classic Deck holos"),
-    "2023 McDonald's": ("McDonald's 2023 Match & Battle", None, "Promos"),
+    "2023 McDonald's": ("McDonald's 2023 Match & Battle", "Scarlet & Violet", "Promos"),
+}
+# buttons that are not a normal set: listing -> (section, words on the button, picture). "sets" = last in its era's sets,
+# "others" = the Others section on every page (Fei, 2026-12-28)
+EXTRAS = {
+    "336853381498": ("sets", "Scarlet & Violet Promos", "scarlet-and-violet-black-star-promos"),
+    "335081047848": ("sets", "McDonald's 2023", "mcdonalds-2023"),
+    "335336413541": ("others", "Pokemon TCG Classic", "pokemon-tcg-classic"),
+    "336795459681": ("others", "Mega Evolution Holos", "mega-evolution-holos"),
 }
 HEADINGS = {"151": "Pokemon 151"}
 SET_ORDER = {"Pokémon GO": 10.5}  # the others take their number from the listing name (SV4.5 -> 4.5)
@@ -52,6 +60,19 @@ Jigglypuff,Machamp,Oddish,Tinkaton,Sprigatito,Fuecoco,Quaxly,Lapras,Hydreigon"""
 _NAME = re.compile(r"\b(" + "|".join(sorted(map(re.escape, POPULAR), key=len, reverse=True)) + r")\b")
 
 FONT = "font-family:Arial,sans-serif;"
+
+# The small card picture on each button: web repo gallery-site/sets/<name>.jpg, 200x200. Cloudflare's biggyfish-cards
+# site follows that repo: push, and it is live in a minute. Add a name here only after its picture loads; a set without one
+# gets a plain button. Not on eBay hosting: eBay deletes pictures used only in a description after about 30 days.
+PICTURE_URL = "https://biggyfish-cards.pages.dev/sets/"
+PICTURES = {n.strip() for n in """151,30th-celebration-common,30th-celebration-holo,ascended-heroes,astral-radiance,battle-styles,
+black-bolt,brilliant-stars,champions-path,chaos-rising,chilling-reign,crown-zenith,darkness-ablaze,
+delta-reign,destined-rivals,evolving-skies,fusion-strike,journey-together,lost-origin,
+mega-evolution,obsidian-flames,paldea-evolved,paldean-fates,paradox-rift,perfect-order,
+phantasmal-flames,pitch-black,pokemon-go,prismatic-evolutions,scarlet-and-violet,
+scarlet-and-violet-black-star-promos,shining-fates,shrouded-fable,silver-tempest,stellar-crown,
+surging-sparks,sword-and-shield,temporal-forces,twilight-masquerade,vivid-voltage,white-flare,
+mcdonalds-2023,mega-evolution-holos,pokemon-tcg-classic""".split(",")}
 
 
 # ── what the listing is ──────────────────────────────────────────────────────
@@ -140,7 +161,7 @@ def _pick(candidates: list[dict], common: bool) -> dict | None:
     return next((q for q in candidates if q["nav"] == want), candidates[0] if candidates else None)
 
 
-def _links(me: dict, everything: list[dict]) -> tuple[list, list, list]:
+def _links(me: dict, everything: list[dict]) -> tuple[list, list, list, list]:
     live = [q for q in everything if q["listing_id"] and q["set_name"]]
     family = sorted((q for q in live if me["set_name"] and q["set_name"] == me["set_name"]), key=lambda q: q["name"])
     by_set: dict[tuple, list] = {}
@@ -154,7 +175,10 @@ def _links(me: dict, everything: list[dict]) -> tuple[list, list, list]:
         names = [c for (s, _), c in by_set.items() if s == series]
         if series != me["series"] and names:
             eras.append((series, _pick(names[-1], me["common"]), len(names)))  # the newest set
-    return family, sets, eras
+    extras = [(EXTRAS[q["listing_id"]][0], q) for q in everything
+              if q["listing_id"] in EXTRAS and q["heading"] != me["heading"]]
+    sets += [q for where, q in extras if where == "sets" and q["series"] == me["series"]]
+    return family, sets, eras, [q for where, q in extras if where == "others"]
 
 
 # ── the page ─────────────────────────────────────────────────────────────────
@@ -177,12 +201,31 @@ def _head(text: str) -> str:
     return f'<p style="margin:0 0 10px;font-size:16px;font-weight:bold;color:#ffffff;{FONT}">{_esc(text)}</p>'
 
 
-def _button(listing_id: str, text: str, sub: str = "", here: bool = False) -> str:
+def _picture(q: dict) -> str | None:
+    if q["listing_id"] in EXTRAS:
+        name = EXTRAS[q["listing_id"]][2]
+        return f"{PICTURE_URL}{name}.jpg" if name in PICTURES else None
+    name = (q["set_name"] or "").lower().replace("é", "e").replace("&", "and").replace("'", "").replace(" ", "-")
+    if name == "30th-celebration":
+        name += "-common" if q["common"] else "-holo"
+    return f"{PICTURE_URL}{name}.jpg" if name in PICTURES else None
+
+
+def _words(q: dict) -> str:
+    return EXTRAS[q["listing_id"]][1] if q["listing_id"] in EXTRAS else q["set_name"]
+
+
+def _button(q: dict, text: str, sub: str = "", here: bool = False) -> str:
     border = "2px solid #3fc3e8" if here else "1px solid #1d4d7a"
     small = f'<span style="display:block;font-size:12px;color:#3fc3e8;margin-top:3px;{FONT}">{_esc(sub)}</span>' if sub else ""
-    cell = _table(f'<span style="display:block;font-size:14px;font-weight:bold;color:#eaf6fb;{FONT}">{_esc(text)}</span>{small}',
-                  "#12365c", "12px 13px", f"border:{border};border-radius:9px;")
-    return cell if here else (f'<a href="https://www.ebay.com/itm/{listing_id}" '
+    words = f'<span style="display:block;font-size:14px;font-weight:bold;color:#eaf6fb;{FONT}">{_esc(text)}</span>{small}'
+    picture = _picture(q)
+    if picture:
+        words = (f'<table role="presentation" cellpadding="0" cellspacing="0"><tr><td width="58"><img src="{_esc(picture)}" alt="" '
+                 f'width="58" height="58" style="display:block;width:58px;height:58px;border-radius:7px;"></td>'
+                 f'<td style="padding:0 2px 0 10px;">{words}</td></tr></table>')
+    cell = _table(words, "#12365c", "7px" if picture else "12px 13px", f"border:{border};border-radius:9px;")
+    return cell if here else (f'<a href="https://www.ebay.com/itm/{q["listing_id"]}" '
                               f'style="display:block;text-decoration:none;">{cell}</a>')
 
 
@@ -232,17 +275,19 @@ def render(me: dict, everything: list[dict], facts: dict, popular: list[str]) ->
     if len(popular) > 2:
         h += _box(_head("Popular Pokemon here") + f'<p style="margin:0;font-size:14px;line-height:1.6;color:#c3d4e3;{FONT}">'
                                                   f'{_esc(", ".join(popular))}</p>')
-    family, sets, eras = _links(me, everything)
+    family, sets, eras, others = _links(me, everything)
     if len(family) > 1:
         h += _box(_head(f"More from {me['set_name']}") + _grid([
-            _button(q["listing_id"], q["label"], "You are here" if q["id"] == me["id"] else "See the cards", q["id"] == me["id"])
+            _button(q, q["label"], "You are here" if q["id"] == me["id"] else "See the cards", q["id"] == me["id"])
             for q in family]))
     if sets:
         title = f"Other {me['series']} sets" if me["set_name"] else f"{me['series']} sets"
-        h += _box(_head(title) + _grid([_button(q["listing_id"], q["set_name"]) for q in sets]))
+        h += _box(_head(title) + _grid([_button(q, _words(q)) for q in sets]))
     if eras:
         title = "Other eras" if me["series"] else "Shop by era"
-        h += _box(_head(title) + _grid([_button(q["listing_id"], s, f"{n} sets") for s, q, n in eras]))
+        h += _box(_head(title) + _grid([_button(q, s, f"{n} sets") for s, q, n in eras]))
+    if others:
+        h += _box(_head("Others") + _grid([_button(q, _words(q)) for q in others]))
     h += _box(f'<p style="margin:0 0 8px;font-size:14px;line-height:1.6;color:#c3d4e3;{FONT}">Every order is packed for '
               f'protection. Questions about shipping or a card? Send a message any time.</p>')
     h += _box(f'<p style="margin:0;text-align:center;font-size:18px;font-weight:900;color:#ffffff;{FONT}">BIGGYFISH '
@@ -251,7 +296,8 @@ def render(me: dict, everything: list[dict], facts: dict, popular: list[str]) ->
               f'<a href="{STORE_URL}" style="display:inline-block;background:#3fc3e8;color:#0a1f38;font-weight:bold;'
               f'font-size:14px;text-decoration:none;border-radius:8px;padding:10px 20px;{FONT}">Visit the store</a></p>',
               "18px 22px 26px")
-    page = _table(h, "#0a1f38", "0", "border-radius:12px;")
+    # without the text-size line an iPhone enlarges some paragraphs by itself
+    page = _table(h, "#0a1f38", "0", "border-radius:12px;-webkit-text-size-adjust:100%;text-size-adjust:100%;")
     _check(me, page, text)
     return page
 
