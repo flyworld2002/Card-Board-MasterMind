@@ -35,6 +35,7 @@ MAX_NAMES = 20
 SPECIAL = {
     "ME-HOLO": ("Mega Evolution Holos", "Mega Evolution", "Holo"),
     "ME-EX": ("Mega Evolution ex", "Mega Evolution", "Double Rare"),
+    "Rarity - SV Double Rares": ("Scarlet & Violet ex", "Scarlet & Violet", "Double Rare"),
     "2023 Classic Decks": ("Pokemon TCG Classic", None, "Classic Deck holos"),
     "2023 McDonald's": ("McDonald's 2023 Match & Battle", None, "Promos"),
     "Pokemon - Pikachu": ("Pikachu", None, "30th Celebration, 151, Promos and more"),
