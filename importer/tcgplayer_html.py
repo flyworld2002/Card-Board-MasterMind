@@ -323,7 +323,44 @@ def _extract_order_totals(text: str) -> dict:
     return totals
 
 
-def _apply_shipping_and_tax(items: list[dict], order_text: str, verbose: bool):
+VARIANT_AXES = ("foil_type", "foil_pattern", "texture", "material", "size", "stamp_type", "source_type")
+
+
+def _items_from_order(order: dict) -> list[dict]:
+    """An order read by tcg_orders.parse_orders -> the item dicts used here. '_line' keeps the
+    TCGplayer page id and label, which decide the exact version (see Matcher.resolve)."""
+    items = []
+    for ln in order["lines"]:
+        raw_cond = ln["condition_raw"] or ""
+        it = {
+            "card_name": ln["card_name"], "card_number": ln["card_number"], "set_name": ln["set_label"],
+            "condition": CONDITION_MAP.get(raw_cond.lower(), "Near Mint"), "raw_condition": raw_cond,
+            "raw_variant": ln["label"], "foil_type": ln["foil_type"], "foil_pattern": ln["foil_pattern"],
+            "texture": ln["texture"], "quantity": ln["quantity"], "price": ln["unit_price"] or 0,
+            "rarity": ln["rarity"], "_line": ln,
+        }
+        it["_source_notes"] = _build_source_notes(it)
+        items.append(it)
+    return items
+
+
+def _resolve_line(item: dict, matcher) -> tuple | None:
+    """Exact match for an item read from the page's own table. None = not found in its known set
+    (the caller may still look that set up). A stamped/special card or one without a real set is
+    never guessed: it lands as not_found for you to pick."""
+    card_id, variant_id, status, source = matcher.resolve(item["_line"])
+    if status == "matched":
+        v = next(v for v in matcher.variants[card_id] if v["id"] == variant_id)
+        item.update({axis: v[axis] for axis in VARIANT_AXES})
+        return card_id, "matched", []
+    if source in ("special", "name_number"):
+        return None, "not_found", []
+    if status == "card_only":           # right card in its own set, this finish is new to us
+        return card_id, "matched", []
+    return None
+
+
+def _apply_shipping_and_tax(items: list[dict], order_text: str, verbose: bool, order: dict = None):
     """
     Spreads this order's shipping + sales tax proportionally across its
     cards by value, so each card's cost_basis (staging.price flows
@@ -331,7 +368,8 @@ def _apply_shipping_and_tax(items: list[dict], order_text: str, verbose: bool):
     push_staging_row_to_inventory.sql) reflects its true landed cost
     instead of just the raw per-card price. Mutates items in place.
     """
-    totals = _extract_order_totals(order_text)
+    totals = ({k: float(order.get(k) or 0) for k in ("shipping", "tax", "subtotal")} if order
+              else _extract_order_totals(order_text))
     surcharge = totals["shipping"] + totals["tax"]
     if surcharge <= 0:
         return
@@ -439,6 +477,12 @@ def _process_file(html_file: Path, batch_id: str, game_id: str,
 
     pattern_codes = _load_foil_pattern_codes()
 
+    # Read the page's own order tables (same reader as the order tracker). The older plain-text
+    # reading below is only the fallback for an order these tables do not have.
+    from importer.tcg_orders import Matcher, is_special_line, parse_orders
+    tables = {o["order_number"].upper(): o for o in parse_orders(content, pattern_codes) if o["lines"]}
+    matcher = Matcher()
+
     # Parse every order's items up front so the total item count is known
     # before processing starts -- lets progress be reported as an actual
     # done/total (via update_job below) instead of just a spinner. Cheap:
@@ -447,6 +491,15 @@ def _process_file(html_file: Path, batch_id: str, game_id: str,
     for order_num in order_numbers:
         order_text = _extract_order_section(text, order_num)
         order_date = _extract_date(order_text)
+        table      = tables.get(order_num.upper())
+        if table:
+            if table.get("ordered_on"):
+                d = table["ordered_on"]
+                order_date = order_date.replace(year=d.year, month=d.month, day=d.day)
+            items = _items_from_order(table)
+            _apply_shipping_and_tax(items, order_text, verbose, table)
+            parsed_orders.append((order_num, order_date, items))
+            continue
         items      = _parse_items(order_text)
         # Snapshot the source-notes string BEFORE the surcharge distribution
         # below mutates item["price"] -- notes should reflect what
@@ -538,6 +591,13 @@ def _process_file(html_file: Path, batch_id: str, game_id: str,
                               AND status = 'pending'
                         """, (order_num, item["card_name"], item["condition"]))
 
+            exact = _resolve_line(item, matcher) if item.get("_line") else None
+            if exact:
+                resolutions[idx] = exact
+                continue
+            if is_special_line({"label": item.get("raw_variant") or ""}):
+                resolutions[idx] = (None, "not_found", [])
+                continue
             local, api_fallback_ok = _resolve_local(item)
             if local:
                 resolutions[idx] = local
@@ -618,6 +678,10 @@ def _process_file(html_file: Path, batch_id: str, game_id: str,
                     foil_type    = item.get("foil_type"),
                     foil_pattern = item.get("foil_pattern"),
                     texture      = item.get("texture"),
+                    material     = item.get("material"),
+                    size         = item.get("size"),
+                    stamp_type   = item.get("stamp_type"),
+                    source_type  = item.get("source_type"),
                     quantity     = item["quantity"],
                     price        = item["price"],
                     card_id      = card_id,
@@ -728,16 +792,19 @@ def _resolve_local(item: dict) -> tuple:
         Promo one once its printed number ("006") didn't match
         card_master's real number ("3", corrected 2026-08-26). Caller
         should land the card as not_found instead of trying the API in
-        that case, rather than risk a wrong match.
+        that case, rather than risk a wrong match. Also False when the
+        set is unknown or missing ("Miscellaneous Cards & Products",
+        "Prize Pack Series Cards"): that search put stamped cards on
+        the wrong set's card (found 2026-12-30).
     """
     card_number = item.get("card_number")
     set_name    = item.get("set_name")
     if not set_name:
-        return None, True
+        return None, False
 
     alias = get_set_alias(set_name)
     set_id = None
-    api_fallback_ok = True
+    api_fallback_ok = bool(alias and alias.get("api_set_id"))
     if alias:
         if alias.get("set_id"):
             set_id = str(alias["set_id"])

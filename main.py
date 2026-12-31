@@ -27,6 +27,9 @@ Market prices:
   python3 main.py --refresh-market-prices --set "Pitch Black"
   python3 main.py --refresh-market-prices --card-id UUID
 
+Planned listings that go live by themselves (web app's Release schedule page):
+  python3 main.py --release-tick [--dry-run]                 # what Task Scheduler runs
+
 Weekly price refresh (settings on the web app's Price Refresh page):
   python3 main.py --price-refresh-tick                       # what Task Scheduler runs
   python3 main.py --price-refresh-run --set "Stellar Crown" --dry-run   # simulate, no writes
@@ -532,6 +535,11 @@ def cmd_tcg_orders_status(args):
     from importer.tcg_orders import status_report
     status_report()
 
+def cmd_release_tick(args):
+    from importer.release_go_live import tick
+    tick(dry_run=args.dry_run)
+
+
 def cmd_price_refresh_tick(args):
     from importer.price_refresh_job import tick
     tick()
@@ -830,6 +838,8 @@ def main():
              "(importer/tcg_outbox.py; called by the desktop API's Approve button).")
     group.add_argument("--tcg-orders-status", action="store_true",
         help="Print tracker counts and the open (on-order) TCGplayer orders.")
+    group.add_argument("--release-tick", action="store_true",
+                       help="Put approved listings of the Release schedule live once their date and time have come (Task Scheduler, every 5 minutes); --dry-run only shows them")
     group.add_argument("--price-refresh-tick", action="store_true",
         help="Scheduled weekly price refresh (importer/price_refresh_job.py). "
              "Run every few minutes by Task Scheduler: starts today's "
@@ -1071,6 +1081,8 @@ def main():
         cmd_tcg_messages_export(args)
     elif args.tcg_orders_status:
         cmd_tcg_orders_status(args)
+    elif args.release_tick:
+        cmd_release_tick(args)
     elif args.price_refresh_tick:
         cmd_price_refresh_tick(args)
     elif args.price_refresh_run:

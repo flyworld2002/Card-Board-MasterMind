@@ -33,9 +33,11 @@ Per set, in order:
    run and reported; nothing else is affected.
    Matching a TCGplayer product to a card is by card number plus a name
    check; anything ambiguous is reported as "needs manual" and not priced.
-   Never priced automatically: variants with no foil_type, and variants
-   with a texture, material, size, stamp or source type (cosmos holos,
-   stamped promos, ...).
+   Variants with a texture, material, size, stamp or source type (cosmos
+   holos, stamped promos, ...) are never matched by number or name. With
+   SPECIAL_BY_LINK on, each is priced from the one TCGplayer product linked
+   to it in tcg_products; without exactly one link it is "needs manual".
+   Variants with no foil_type are never priced automatically.
 
 3. Guard. A new price is HELD (not written; the old price stays live) when
    it moves more than swing_pct percent AND more than swing_min_dollars, or
@@ -122,6 +124,7 @@ TCG_PRICEPOINTS_URL = "https://mpapi.tcgplayer.com/v2/product/{pid}/pricepoints"
 
 API_PRICE_KEY = {"non_holo": "normal", "holo": "holofoil", "reverse_holo": "reverseHolofoil"}
 SPECIAL_AXES = ("texture", "material", "size", "stamp_type", "source_type")
+SPECIAL_BY_LINK = True          # price stamped/cosmos cards from their own TCGplayer page
 
 
 def log(msg: str):
@@ -567,6 +570,64 @@ def _is_plain(v: dict) -> bool:
     return bool(v["foil_type"]) and not any(v.get(a) for a in SPECIAL_AXES)
 
 
+def price_special(variants: list[dict]) -> tuple[list[dict], list[tuple[dict, str]], int]:
+    """Prices stamped/cosmos/... variants, each from the TCGplayer product linked
+    to exactly that variant in tcg_products. Writes nothing.
+    Returns (candidates, [(variant, why not priced)], failed lookups).
+    Two pages linked: the one that names the texture is used ("... (Cosmos Holo)").
+    A page with both a Normal and a Foil price: the linked printing decides."""
+    links: dict[str, dict] = {}
+    if variants:
+        with db_cursor() as cur:
+            cur.execute("""
+                SELECT variant_id::text AS variant_id, product_id, name, slug, printing
+                FROM tcg_products WHERE variant_id = ANY(%s::uuid[])
+            """, ([v["variant_id"] for v in variants],))
+            for r in cur.fetchall():
+                page = links.setdefault(r["variant_id"], {}).setdefault(
+                    int(r["product_id"]), {"name": _norm(f"{r['name']} {r['slug']}"), "printings": set()})
+                page["printings"].add("Normal" if r["printing"] == "Normal" else "Foil")
+    candidates, skipped, linked, failed = [], [], [], 0
+    for v in variants:
+        found = links.get(v["variant_id"], {})
+        if len(found) > 1 and v["texture"]:
+            named = {pid: page for pid, page in found.items() if _norm(v["texture"]) in page["name"]}
+            found = named or found
+        if not v["foil_type"]:
+            skipped.append((v, "no foil type set"))
+        elif len(found) != 1:
+            skipped.append((v, "more than one TCGplayer page linked" if found
+                            else "no TCGplayer page linked"))
+        else:
+            linked.append((v, *next(iter(found.items()))))
+    points = {}
+    with ThreadPoolExecutor(max_workers=TCG_WORKERS) as pool:
+        futures = {pool.submit(tcg_pricepoints, pid): pid for pid in {pid for _, pid, _ in linked}}
+        for fut in as_completed(futures):
+            try:
+                points[futures[fut]] = fut.result()
+            except Exception:
+                pass            # counted per variant below, retried next run
+    for v, pid, page in linked:
+        pp = points.get(pid)
+        if pp is None:
+            failed += 1
+            continue
+        want, other = ("Normal", "Foil") if v["foil_type"] == "non_holo" else ("Foil", "Normal")
+        # TCGplayer files a few cosmos cards under Normal; fine when the link says so too
+        use = (want if pp[want] is not None and (pp[other] is None or page["printings"] == {want})
+               else other if pp[want] is None and pp[other] is not None and page["printings"] == {other}
+               else None)
+        if use:
+            candidates.append({"variant": v, "new_price": pp[use], "source": TCG_SOURCE,
+                               "listing_count": None, "product_id": pid})
+        elif pp[want] is None and pp[other] is None:
+            skipped.append((v, "no price on its TCGplayer page"))
+        else:
+            skipped.append((v, f"its TCGplayer page has a {other} price; printing unclear"))
+    return candidates, skipped, failed
+
+
 def price_set(s: dict, settings: dict, use_browser: bool = True, force: bool = False) -> dict:
     """Work out new prices for one set without writing anything. force=True also
     reprices variants already priced today (normally skipped as fresh).
@@ -578,16 +639,21 @@ def price_set(s: dict, settings: dict, use_browser: bool = True, force: bool = F
     special = [v for v in in_scope if not _is_plain(v)]
 
     notes, manual, candidates = [], [], []
-    for v in special:
-        if v["listed"]:
-            reason = ("no foil type set" if not v["foil_type"]
-                      else "special printing, not priced automatically")
-            manual.append(_manual(v, reason))
-    unlisted_special = sum(1 for v in special if not v["listed"])
+    if SPECIAL_BY_LINK:
+        candidates, unpriced, failed = price_special(special)
+        if failed:
+            notes.append(f"{s['name']}: TCGplayer price lookup failed for {failed} special variants")
+    else:
+        unpriced = [(v, "no foil type set" if not v["foil_type"]
+                     else "special printing, not priced automatically") for v in special]
+    manual += [_manual(v, why) for v, why in unpriced if v["listed"]]
+    special_priced = len(candidates)
+    unlisted_special = sum(1 for v, _ in unpriced if not v["listed"])
     if unlisted_special:
         notes.append(f"{s['name']}: {unlisted_special} special or untyped variants not on eBay were skipped")
 
-    counts = {"variants_in_scope": len(plain), "api_tries": 0, "api_priced": 0, "fallback_priced": 0}
+    counts = {"variants_in_scope": len(plain) + special_priced, "api_tries": 0,
+              "api_priced": 0, "fallback_priced": special_priced}
 
     # Phase 1: API (pattern variants have no API price)
     api_scope = [v for v in plain if not v["foil_pattern"] and v["external_id"]]

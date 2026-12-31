@@ -23,7 +23,7 @@ import urllib.request
 from psycopg2.extras import execute_values
 
 from db.connection import db_cursor
-from importer.tcg_orders import Matcher, _split_name, log, rematch_unmatched
+from importer.tcg_orders import Matcher, _split_name, log, product_label, rematch_unmatched
 from importer.tcgplayer_html import (
     REVERSE_HOLO_OVERRIDE_PATTERNS, REVERSE_HOLO_PATTERN_SETS, COSMOS_TEXTURE_VARIANTS, TEXTURE_FROM_PATTERN,
     _extract_foil_fields, _extract_foil_type, _load_foil_pattern_codes, _resolve_foil_pattern_code,
@@ -113,7 +113,8 @@ def _line_for(prod: dict, printing: str, set_label: str, pattern_codes: dict) ->
     printed = (prod.get("number") or "").split("/")[0].strip() or number
     return {"product_id": prod["product_id"], "printing": printing, "set_label": set_label, "card_name": name,
             "card_number": printed, "rarity": prod.get("rarity"), "foil_type": foil_type,
-            "foil_pattern": foil_pattern, "texture": texture, "product_slug": prod.get("url")}
+            "foil_pattern": foil_pattern, "texture": texture, "product_slug": prod.get("url"),
+            "label": product_label(prod["name"])}
 
 
 def map_catalog(dry_run: bool = False) -> dict:

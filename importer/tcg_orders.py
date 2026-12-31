@@ -279,14 +279,16 @@ def parse_orders(html: str, pattern_codes: dict) -> list[dict]:
                 continue
             line_no += 1
             img = items_td.find("img")
-            pm = re.search(r"/product/(\d+)_", img["src"]) if img and img.get("src") else None
+            pm = next((m for k in ("src", "data-original") if (m := re.search(r"/product/(\d+)_", (img.get(k) if img else None) or ""))), None)
             pid = int(pm.group(1)) if pm and int(pm.group(1)) > 0 else None
-            a = items_td.find("a")
+            # a listing with the seller's own photo has two links; the first only wraps the photo
+            links = items_td.find_all("a")
+            a = next((x for x in links if x.get_text(strip=True)), links[0] if links else None)
             slug = a["href"] if a and a.get("href") else None
             raw_name = a.get_text(" ", strip=True) if a else ""
             span = items_td.find("span")
             texts = [t.strip() for t in span.stripped_strings] if span else []
-            set_label = texts[1] if len(texts) > 1 else None
+            set_label = texts[-1] if len(texts) > 1 else None
             detail = [t.strip() for t in tr.find("td", class_="orderHistoryDetail").stripped_strings] if tr.find("td", class_="orderHistoryDetail") else []
             rarity = next((d.split(":", 1)[1].strip() for d in detail if d.lower().startswith("rarity:")), None)
             cond = next((d.split(":", 1)[1].strip() for d in detail if d.lower().startswith("condition:")), "")
@@ -310,7 +312,7 @@ def parse_orders(html: str, pattern_codes: dict) -> list[dict]:
                 "line_no": line_no, "product_id": pid, "product_slug": slug, "card_name": name,
                 "card_number": number, "set_label": set_label, "rarity": rarity, "condition_raw": cond,
                 "printing": printing, "foil_type": foil_type, "foil_pattern": foil_pattern, "texture": texture,
-                "unit_price": price, "quantity": qty,
+                "unit_price": price, "quantity": qty, "label": product_label(raw_name),
             })
         orders.append(o)
     return orders
@@ -320,6 +322,36 @@ def parse_orders(html: str, pattern_codes: dict) -> list[dict]:
 
 def _norm(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+
+
+# Words in a product's label that mean "not the regular card": stamps, promos sold only in a
+# product, metal/jumbo cards... Set names, cosmos/ball patterns and "(30th Celebration)" are not here.
+SPECIAL_LABEL_RE = re.compile(
+    r"\b(stamp|stamped|pre ?release|staff|metal|jumbo|oversized?|mirage|cracked ice|exclusive|prize pack|"
+    r"pokemon day|pokemon center|world championships?|illustration contest|holiday calendar|trick or trade|"
+    r"copyright|error|non ?holo|horizons)\b")
+
+
+def _words(s: str) -> str:
+    s = re.sub(r"['\u2019.]", "", (s or "").lower().replace("\u00e9", "e"))
+    return re.sub(r"[^a-z0-9]+", " ", s).strip()
+
+
+def product_label(raw_name: str) -> str:
+    """'Mew ex - 205/165 (151 Metal Card)' -> '151 Metal Card'."""
+    return " ".join(re.findall(r"\(([^)]+)\)", raw_name or ""))
+
+
+def is_special_line(line) -> bool:
+    """True when TCGplayer's own label says this is a stamped or otherwise special version. The text comes
+    from the name's parentheses, or, for a stored line, from what follows the card's name in the page link."""
+    label = line.get("label")
+    if label is None:
+        tail = (line.get("product_slug") or "").split("?")[0].rstrip("/").rsplit("/", 1)[-1]
+        label, name = _words(tail), _words(line.get("card_name"))
+        if name and name in label:              # so "Metal Energy" itself is not read as a metal card
+            label = label.split(name, 1)[1]
+    return bool(SPECIAL_LABEL_RE.search(_words(label)))
 
 
 class Matcher:
@@ -376,7 +408,13 @@ class Matcher:
         return None
 
     def resolve(self, line):
-        """-> (card_id, variant_id, status, source)"""
+        """-> (card_id, variant_id, status, source)
+
+        Only a hand-checked / known product page, or a card found in its own known set, counts as
+        'matched'. Two cases are never guessed (until 2026-12-30 they became the plain card of
+        whatever set had the same name + number): a special label (stamp, Prerelease, metal...),
+        source 'special', and a label that is not a set (Miscellaneous, Prize Pack...), source
+        'name_number'. They stay 'card_only' until you link the page once in Fix card matches."""
         pid, printing = line.get("product_id"), line["printing"]
         if pid and (pid, printing) in self.product_map:
             vid = self.product_map[(pid, printing)]
@@ -406,6 +444,8 @@ class Matcher:
                     break
         if card is None:
             return None, None, "unmatched", None
+        if source == "name_number" or is_special_line(line):
+            return card["id"], None, "card_only", "name_number" if source == "name_number" else "special"
         vid = self._variant(card["id"], line)
         if vid is None:
             return card["id"], None, "card_only", source
@@ -521,7 +561,7 @@ def rematch_unmatched(matcher: "Matcher | None" = None) -> int:
     improved = 0
     with db_cursor() as cur:
         cur.execute("SET LOCAL statement_timeout = '120s'")
-        cur.execute("""SELECT id::text AS id, product_id, printing, set_label, card_name, card_number, rarity, foil_type,
+        cur.execute("""SELECT id::text AS id, product_id, product_slug, printing, set_label, card_name, card_number, rarity, foil_type,
                               foil_pattern, texture, match_status FROM tcg_order_lines
                        WHERE match_status <> 'matched' AND COALESCE(match_source, '') <> 'manual'""")
         rows = cur.fetchall()

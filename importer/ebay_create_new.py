@@ -92,7 +92,7 @@ def build_create_input(template: dict, cards: list[dict], specific_name: str = D
         condition["conditionDescriptors"] = [{"name": CONDITION_DESCRIPTOR_NAME, "values": [template["condition_descriptor_value"]]}]
     product = {"title": template["title"], "description": template["description_html"], "itemCondition": condition,
                "categories": {"primaryCategoryId": template["category_id"]},
-               "aspects": [{"name": n, "values": [str(v)]} for n, v in (template.get("item_specifics") or {}).items() if v]}
+               "aspects": [{"name": n, "values": [str(x) for x in (v if isinstance(v, list) else [v])]} for n, v in (template.get("item_specifics") or {}).items() if v]}
     variations = {"variationTraits": [{"name": specific_name, "values": [c["name"] for c in cards]}]}
     # no main picture: Fei wants card pictures only (2026-11-08)
     if any(c["pictures"] for c in cards):

@@ -10,7 +10,7 @@ in a single response, so the unit of work here is one card_master row
 (one external_id), not one card_variants row — a card with a holo +
 reverse-holo variant costs one API call, not two.
 
-Scoped to card_variants rows with foil_pattern IS NULL only. The API
+Scoped to plain card_variants rows only (see PLAIN_ONLY below). The API
 has exactly one reverseHolofoil price per card — no separate pricing
 for foil_pattern variants like the Poke Ball / Master Ball reverse-holo
 chase variants (Prismatic Evolutions, White Flare, Black Bolt). Writing
@@ -42,6 +42,10 @@ from utils.pokemon_api import get_card_by_id, extract_market_price
 
 MAX_WORKERS = 15
 CONDITION = "Near Mint"
+# Plain cards only. Until 2026-12-30 just foil_pattern was checked, so cosmos and
+# stamped cards got the regular card's price. importer.price_refresh_job handles those.
+PLAIN_ONLY = " AND ".join(f"cv.{axis} IS NULL" for axis in (
+    "foil_pattern", "texture", "material", "size", "stamp_type", "source_type"))
 
 
 def _cards_needing_refresh(set_name: str = None, card_id: str = None) -> list[dict]:
@@ -62,7 +66,7 @@ def _cards_needing_refresh(set_name: str = None, card_id: str = None) -> list[di
                   AND EXISTS (
                     SELECT 1 FROM card_variants cv
                     WHERE cv.card_id = cm.id
-                      AND cv.foil_pattern IS NULL
+                      AND """ + PLAIN_ONLY + """
                       AND NOT EXISTS (
                         SELECT 1 FROM market_prices mp
                         WHERE mp.variant_id = cv.id AND mp.condition = %s
@@ -76,9 +80,9 @@ def _cards_needing_refresh(set_name: str = None, card_id: str = None) -> list[di
 
         card_ids = [c["card_master_id"] for c in cards]
         cur.execute("""
-            SELECT id AS variant_id, card_id, foil_type
-            FROM card_variants
-            WHERE card_id = ANY(%s::uuid[]) AND foil_pattern IS NULL
+            SELECT cv.id AS variant_id, cv.card_id, cv.foil_type
+            FROM card_variants cv
+            WHERE cv.card_id = ANY(%s::uuid[]) AND """ + PLAIN_ONLY + """
         """, (card_ids,))
         variants_by_card: dict[str, list[dict]] = {}
         for v in cur.fetchall():
