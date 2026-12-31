@@ -321,8 +321,26 @@ def _preview(row: dict) -> None:
             f"{row['discount_percent']}% off 2 or more")
 
 
+EVERY_MINUTES = 5       # how often the Windows task CBMReleaseGoLive runs; the web page calls the job late after 3 times this
+
+
+def _heartbeat(ok: bool, note: str) -> None:
+    """Tell the website this run happened. Never allowed to break the run itself."""
+    try:
+        with db_cursor() as cur:
+            cur.execute("""
+                INSERT INTO job_heartbeats (job, last_run_at, ok, note, every_minutes)
+                VALUES ('release_go_live', now(), %s, %s, %s)
+                ON CONFLICT (job) DO UPDATE SET last_run_at = now(), ok = EXCLUDED.ok, note = EXCLUDED.note,
+                                                every_minutes = EXCLUDED.every_minutes""", (ok, note[:300], EVERY_MINUTES))
+    except Exception as e:
+        log(f"heartbeat not saved: {type(e).__name__}: {e}")
+
+
 def tick(dry_run: bool = False) -> None:
-    for row in _ready_rows():
+    rows = _ready_rows()
+    problems = 0
+    for row in rows:
         try:
             if dry_run:
                 _preview(row)
@@ -339,8 +357,11 @@ def tick(dry_run: bool = False) -> None:
             if row["go_live_error"]:
                 _save(row["id"], go_live_error=None)
         except Exception as e:
+            problems += 1
             text = (str(e) if isinstance(e, Problem) else f"{type(e).__name__}: {e}")[:1000]
             if dry_run or text != row["go_live_error"]:
                 log(f"{row['title']}: PROBLEM {text}")
             if not dry_run and text != row["go_live_error"]:
                 _save(row["id"], go_live_error=text)
+    if not dry_run:
+        _heartbeat(problems == 0, f"{len(rows)} approved, {problems} with a problem" if rows else "nothing approved")
