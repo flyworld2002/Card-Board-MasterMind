@@ -16,6 +16,12 @@ Steps, one listing at a time. Each looks at what is already there, so a stopped 
   5. a last look at the live listing, then status 'done'
 Changes to the live listing wait for a gap between the 15-minute order runs, which also change listings.
 
+A batch of single-card listings (template_ids, made by importer/single_listing.py batch) is one item with a draft per card.
+It has no cover and no discount: every card's listing is created, then gets its description, then the last look.
+  - a card that has sold down to fewer than 3 copies is left out, the others go live
+  - a card with a problem does not hold up the others, but 3 problems in a row end the run until the next tick
+  - a new listing that does not read back as planned stops the batch: back to 'waiting', it needs a new yes
+
 A problem is written to go_live_error, which the calendar shows, and tried again at the next tick for up to 12 hours.
 A listing that could not start within 12 hours of its time is not started any more: it needs a new date.
 Does nothing while logs/ebay_push_new_STOP.txt exists.
@@ -39,6 +45,7 @@ from importer.ebay_listings_new import fetch_listing_new
 from importer.ebay_media import upload_picture_bytes
 from importer.ebay_variations_xml import fetch_item
 from importer.listing_description import _live_facts
+from importer.single_listing import MIN_COPIES, _live as single_facts, card_facts
 
 ACCOUNT = 1
 COVERS = Path(__file__).parent.parent / "images" / "listing_covers"
@@ -67,6 +74,7 @@ def _ready_rows() -> list[dict]:
     with db_cursor() as cur:
         cur.execute("""
             SELECT r.id::text AS id, r.title, r.template_id::text AS template_id, r.cover_file, r.discount_percent, r.setup,
+                   r.template_ids::text[] AS template_ids,
                    r.go_live_error, r.planned_date + r.go_live_time AS due_at, now() AT TIME ZONE 'America/New_York' AS ny_now,
                    t.name AS template_name, t.title AS listing_title, t.account, t.listing_id, t.cover_image_url,
                    (SELECT extract(epoch FROM now() - min(p.listed_at)) / 60 FROM platform_listings p
@@ -102,21 +110,27 @@ def _cover(row: dict) -> Path:
     return COVERS / row["cover_file"]
 
 
+def _check_draft(template_id: str, account: str) -> dict:
+    """eBay's check-only answer for a draft. Problem when it is refused or would cost a fee."""
+    if account != get_account_name(ACCOUNT):
+        raise Problem(f"the draft is for account {account}, only {get_account_name(ACCOUNT)} goes live by itself")
+    r = create.create_listing(template_id, ACCOUNT, dry_run=True)
+    if r.get("error"):
+        raise Problem(r["error"])
+    if r["fees"]:
+        raise Problem(f"eBay would charge a listing fee: {r['fees']}")
+    return r
+
+
 def check_before(row: dict) -> dict:
     """Everything that can be known before the listing is made. Returns eBay's check-only answer."""
     if not row["template_id"]:
         raise Problem("there is no draft for it yet")
-    if row["account"] != get_account_name(ACCOUNT):
-        raise Problem(f"the draft is for account {row['account']}, only {get_account_name(ACCOUNT)} goes live by itself")
     _cover(row)
-    r = create.create_listing(row["template_id"], ACCOUNT, dry_run=True)
-    if r.get("error"):
-        raise Problem(r["error"])
+    r = _check_draft(row["template_id"], row["account"])
     total = r["ready_count"] + r["not_ready_count"]
     if r["ready_count"] < total * MIN_READY_SHARE:
         raise Problem(f"only {r['ready_count']} of the {total} cards on the draft can be sold right now")
-    if r["fees"]:
-        raise Problem(f"eBay would charge a listing fee: {r['fees']}")
     return r
 
 
@@ -295,6 +309,162 @@ def go_live(row: dict) -> None:
     log(f"{row['title']}: done, discount until {until}" + (f"; LOOK AT: {wrong}" if wrong else ""))
 
 
+# ── a batch of single-card listings ──────────────────────────────────────────
+
+MAX_PROBLEMS_IN_A_ROW = 3
+
+
+def _batch_cards(row: dict) -> list[dict]:
+    """The batch's drafts in order. can_sell: 3 or more copies and at least one of them may be shown."""
+    with db_cursor() as cur:
+        cur.execute("""
+            SELECT t.id::text AS template_id, t.title, t.account, t.listing_id, t.listing_kind, a.variant_id::text AS variant_id,
+                   (SELECT extract(epoch FROM now() - min(p.listed_at)) / 60 FROM platform_listings p
+                     WHERE p.listing_id = t.listing_id) AS minutes_live
+            FROM listing_templates t JOIN listing_card_assignments a ON a.template_id = t.id
+            WHERE t.id = ANY(%s::uuid[]) ORDER BY array_position(%s::uuid[], t.id)""", (row["template_ids"], row["template_ids"]))
+        cards = [dict(r) for r in cur.fetchall()]
+        if [c["template_id"] for c in cards] != row["template_ids"] or any(c["listing_kind"] != "single" for c in cards):
+            raise Problem("the drafts of this batch are not complete any more, ask Claude")
+        for c in cards:
+            if not c["listing_id"]:
+                cur.execute("SELECT * FROM resolve_listing_prices('ebay', NULL, %s)", (c["template_id"],))
+                shown = sum(push._qty_for_new_card(r) for r in cur.fetchall() if r["status"] == "queued")
+                c["can_sell"] = shown > 0 and card_facts(cur, c["variant_id"])["stock"] >= MIN_COPIES
+    return cards
+
+
+def _still_ready(release_id: str) -> bool:
+    """False once Fei pressed "Hold it" or gave it a later time."""
+    with db_cursor() as cur:
+        cur.execute("SELECT status = 'ready' AND planned_date + go_live_time <= now() AT TIME ZONE 'America/New_York' AS yes "
+                    "FROM listing_releases WHERE id = %s", (release_id,))
+        r = cur.fetchone()
+        return bool(r and r["yes"])
+
+
+def _words(e: Exception) -> str:
+    return str(e) if isinstance(e, Problem) else f"{type(e).__name__}: {e}"
+
+
+def _make_single(card: dict) -> tuple[str | None, list]:
+    """(listing id, what did not read back as planned). Settles an earlier try without a clear answer first."""
+    if create._plan_file(card["template_id"]).exists():
+        r = create.finish_create(card["template_id"], ACCOUNT)
+        if r["created"]:
+            return r["listing_id"], r["wrong"]
+        if r["error"]:
+            raise Problem(f"eBay gave no clear answer when it was created: {r['error']}")
+    if not card["can_sell"]:
+        return None, []
+    _check_draft(card["template_id"], card["account"])
+    wait_for_gap()
+    r = create.create_listing(card["template_id"], ACCOUNT, dry_run=False)
+    if not r["created"]:
+        raise Problem(r["error"])
+    return r["listing_id"], r["wrong"]
+
+
+def go_live_batch(row: dict) -> None:
+    cards, problems, in_a_row = _batch_cards(row), [], 0
+    for card in cards:
+        if card["listing_id"]:
+            continue
+        if not _still_ready(row["id"]):
+            log(f"{row['title']}: held or moved, stopping here")
+            return
+        if push.STOP_FILE.exists():
+            raise Problem("all listing changes are stopped because something changed that should not have; ask Claude")
+        try:
+            card["listing_id"], wrong = _make_single(card)
+        except NotYet:
+            raise
+        except Exception as e:
+            problems.append(f"{card['title']}: {_words(e)}")
+            in_a_row += 1
+            if in_a_row == MAX_PROBLEMS_IN_A_ROW:
+                break
+            continue
+        in_a_row = 0
+        if card["listing_id"]:
+            card["minutes_live"] = 0
+            log(f"{row['title']}: {card['title']} is live as {card['listing_id']}")
+            if wrong:
+                text = (f"Stopped after {sum(1 for c in cards if c['listing_id'])} of {len(cards)}. {card['title']} "
+                        f"({card['listing_id']}) is not as planned: {'; '.join(wrong)}")[:1000]
+                _save(row["id"], status="waiting", go_live_error=text)
+                log(f"{row['title']}: {text}")
+                return
+    live = [c for c in cards if c["listing_id"]]
+    left_out = [c["title"] for c in cards if not c["listing_id"] and not c["can_sell"]]
+    if not live and not problems:
+        raise Problem("no card of this batch has 3 copies left, nothing was put live")
+
+    waiting, look_at = 0, []
+    for card in live:
+        try:
+            facts = single_facts(card["listing_id"])
+            if not (facts["offer60"] and facts["combined"]) and float(card["minutes_live"] or 0) <= OFFER_WAIT_MINUTES:
+                waiting += 1
+                continue
+            wait_for_gap()
+            r = revise.sync_description(card["template_id"], ACCOUNT, dry_run=False)
+            if r.get("error"):
+                raise Problem(f"description: {r['error']}")
+            wrong = last_look({"listing_id": card["listing_id"], "listing_title": card["title"]}, facts)
+            if not facts["combined"]:
+                wrong.append("the combined shipping rule is not on it")
+            look_at += [f"{card['title']}: {w}" for w in wrong]
+        except NotYet:
+            raise
+        except Exception as e:
+            problems.append(f"{card['title']}: {_words(e)}")
+    if problems:
+        raise Problem(f"{len(live)} of {len(cards)} are live. " + "; ".join(problems))
+    if waiting:
+        raise NotYet(f"{waiting} listing(s) do not show the free shipping offer or the combined shipping yet")
+    setup = [s for s in row["setup"] or [] if s["topic"] != "Left out"]
+    if left_out:
+        setup.insert(0, {"by": "claude", "on": f"{row['ny_now']:%Y-%m-%d}", "topic": "Left out", "setting": "; ".join(left_out),
+                         "why": "Fewer than 3 copies were left when the batch went live."})
+    _save(row["id"], status="done", card_count=len(live), setup=setup,
+          go_live_error=("It is live, but this needs a look: " + "; ".join(look_at))[:1000] if look_at else None)
+    log(f"{row['title']}: done, {len(live)} live, {len(left_out)} left out" + (f"; LOOK AT: {look_at}" if look_at else ""))
+
+
+def _batch_due(row: dict) -> bool:
+    """Like _due. Counts from the planned time, so a batch that stopped halfway goes on after it got a new date."""
+    if row["due_at"] is None or row["ny_now"] < row["due_at"]:
+        return False
+    if row["ny_now"] - row["due_at"] > timedelta(hours=TRY_HOURS):
+        for template_id in row["template_ids"]:         # may be on eBay already: at least write it down
+            if create._plan_file(template_id).exists():
+                create.finish_create(template_id, ACCOUNT)
+        live = sum(1 for c in _batch_cards(row) if c["listing_id"])
+        raise Problem(f"Not finished within 12 hours: {live} of {len(row['template_ids'])} are live. Pick a new date to go on.")
+    return True
+
+
+def _preview_batch(row: dict) -> None:
+    log(f"{row['title']}: {row['due_at']} New York time (now {row['ny_now']:%Y-%m-%d %H:%M}), batch of "
+        f"{len(row['template_ids'])}, problem: {row['go_live_error'] or 'none'}")
+    problems = 0
+    for c in _batch_cards(row):
+        try:
+            if c["listing_id"]:
+                log(f"  {c['title']}: live as {c['listing_id']}")
+            elif not c["can_sell"]:
+                log(f"  {c['title']}: LEFT OUT, fewer than 3 copies")
+            else:
+                card = _check_draft(c["template_id"], c["account"])["cards"][0]
+                log(f"  {c['title']}: ready, ${card['price']:.2f} x{card['qty']}, {len(card['pictures'])} photo(s)")
+        except Problem as e:
+            problems += 1
+            log(f"  {c['title']}: PROBLEM {e}")
+    if problems:
+        raise Problem(f"{problems} card(s) with a problem")
+
+
 # ── the job ──────────────────────────────────────────────────────────────────
 
 def _due(row: dict) -> bool:
@@ -342,16 +512,17 @@ def tick(dry_run: bool = False) -> None:
     problems = 0
     for row in rows:
         try:
+            batch = bool(row["template_ids"])
             if dry_run:
-                _preview(row)
+                (_preview_batch if batch else _preview)(row)
                 continue
-            if not _due(row):
+            if not (_batch_due if batch else _due)(row):
                 if row["go_live_error"]:        # it was given a new date
                     _save(row["id"], go_live_error=None)
                 continue
             if push.STOP_FILE.exists():
                 raise Problem("all listing changes are stopped because something changed that should not have; ask Claude")
-            go_live(row)
+            (go_live_batch if batch else go_live)(row)
         except NotYet as e:
             log(f"{row['title']}: waiting, {e}")
             if row["go_live_error"]:

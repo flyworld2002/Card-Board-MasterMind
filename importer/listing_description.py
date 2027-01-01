@@ -87,7 +87,7 @@ def _listings(cur) -> list[dict]:
                                 JOIN card_variants v ON v.id = a.variant_id JOIN card_master cm ON cm.id = v.card_id
                                 WHERE a.template_id = t.id AND a.status = 'active' AND cm.rarity IS NOT NULL) AS rarities
                    FROM listing_templates t LEFT JOIN card_sets s ON s.id = t.set_id
-                   WHERE coalesce(t.platform, 'ebay') ILIKE 'ebay%%'""")
+                   WHERE coalesce(t.platform, 'ebay') ILIKE 'ebay%%' AND t.listing_kind <> 'single'""")
     out = []
     for r in cur.fetchall():
         q = dict(r)
@@ -257,6 +257,26 @@ def phone_text(me: dict, facts: dict) -> str:
     return text
 
 
+def offer_box() -> str:
+    return _box(_table(
+        f'<p style="margin:0;text-align:center;font-size:21px;font-weight:900;line-height:1.2;color:#0a1f38;{FONT}">'
+        f'Spend $60, get FREE shipping</p><p style="margin:4px 0 0;text-align:center;font-size:13px;line-height:1.4;'
+        f'color:#0a1f38;{FONT}">US orders of $60 or more. Add your cards to one cart and pay once.</p>',
+        "#3fc3e8", "14px 16px", "border-radius:9px;"))
+
+
+def footer(main: bool) -> str:
+    h = _box(f'<p style="margin:0 0 8px;font-size:14px;line-height:1.6;color:#c3d4e3;{FONT}">Every order is packed for '
+              f'protection. Questions about shipping or a card? Send a message any time.</p>')
+    h += _box(f'<p style="margin:0;text-align:center;font-size:18px;font-weight:900;color:#ffffff;{FONT}">BIGGYFISH '
+              f'<span style="color:#3fc3e8;">CARD SHOP</span></p><p style="margin:5px 0 12px;text-align:center;font-size:12px;'
+              f'color:#9db2c6;{FONT}">{_esc(SHOP_LINE[1 if main else 2])}</p><p style="margin:0;text-align:center;">'
+              f'<a href="{STORE_URL}" style="display:inline-block;background:#3fc3e8;color:#0a1f38;font-weight:bold;'
+              f'font-size:14px;text-decoration:none;border-radius:8px;padding:10px 20px;{FONT}">Visit the store</a></p>',
+              "18px 22px 26px")
+    return h
+
+
 def render(me: dict, everything: list[dict], facts: dict, popular: list[str]) -> str:
     text = phone_text(me, facts)
     era = f"{me['series']} " if me["series"] else ""
@@ -264,11 +284,7 @@ def render(me: dict, everything: list[dict], facts: dict, popular: list[str]) ->
              f'{_esc(me["heading"])}</p><p style="margin:7px 0 0;text-align:center;font-size:15px;color:#9db2c6;{FONT}">'
              f'Pokemon {_esc(era)}singles: {_esc(me["label"])}</p>', "26px 22px 4px")
     if facts["offer60"]:
-        h += _box(_table(
-            f'<p style="margin:0;text-align:center;font-size:21px;font-weight:900;line-height:1.2;color:#0a1f38;{FONT}">'
-            f'Spend $60, get FREE shipping</p><p style="margin:4px 0 0;text-align:center;font-size:13px;line-height:1.4;'
-            f'color:#0a1f38;{FONT}">US orders of $60 or more. Add your cards to one cart and pay once.</p>',
-            "#3fc3e8", "14px 16px", "border-radius:9px;"))
+        h += offer_box()
     # eBay shows exactly this span as the description on phones
     h += _box(f'<div vocab="https://schema.org/" typeof="Product"><span property="description" '
               f'style="font-size:15px;line-height:1.6;color:#eaf6fb;{FONT}">{_esc(text)}</span></div>')
@@ -292,14 +308,7 @@ def render(me: dict, everything: list[dict], facts: dict, popular: list[str]) ->
         h += _box(_head(title) + _grid([_button(q, s, f"{n} sets") for s, q, n in eras]))
     if others:
         h += _box(_head("Others") + _grid([_button(q, _words(q)) for q in others]))
-    h += _box(f'<p style="margin:0 0 8px;font-size:14px;line-height:1.6;color:#c3d4e3;{FONT}">Every order is packed for '
-              f'protection. Questions about shipping or a card? Send a message any time.</p>')
-    h += _box(f'<p style="margin:0;text-align:center;font-size:18px;font-weight:900;color:#ffffff;{FONT}">BIGGYFISH '
-              f'<span style="color:#3fc3e8;">CARD SHOP</span></p><p style="margin:5px 0 12px;text-align:center;font-size:12px;'
-              f'color:#9db2c6;{FONT}">{_esc(SHOP_LINE[1 if me["main"] else 2])}</p><p style="margin:0;text-align:center;">'
-              f'<a href="{STORE_URL}" style="display:inline-block;background:#3fc3e8;color:#0a1f38;font-weight:bold;'
-              f'font-size:14px;text-decoration:none;border-radius:8px;padding:10px 20px;{FONT}">Visit the store</a></p>',
-              "18px 22px 26px")
+    h += footer(me["main"])
     # without the text-size line an iPhone enlarges some paragraphs by itself
     page = _table(h, "#0a1f38", "0", "border-radius:12px;-webkit-text-size-adjust:100%;text-size-adjust:100%;")
     _check(me, page, text)
@@ -321,6 +330,9 @@ def _check(me: dict, page: str, text: str) -> None:
 
 def build(template_id: str, cur, everything: list[dict] | None = None) -> str:
     everything = everything or _listings(cur)
+    if not any(str(q["id"]) == str(template_id) for q in everything):      # a listing of one card
+        from importer.single_listing import describe
+        return describe(template_id, cur, everything)
     me = next(q for q in everything if str(q["id"]) == str(template_id))
     # a listing that is not on eBay yet: leave out what only eBay knows, a later refresh adds it
     facts = (_live_facts(me["listing_id"], 1 if me["main"] else 2) if me["listing_id"] else

@@ -24,6 +24,7 @@ runs `finish` by itself when it is pressed again (settle_unfinished).
 """
 import argparse
 import json
+import re
 import time
 import uuid
 
@@ -86,7 +87,9 @@ def _fees(result: dict) -> list[dict]:
 
 def build_create_input(template: dict, cards: list[dict], specific_name: str = DEFAULT_SPECIFIC_NAME, check_only: bool = True,
                        key: str = None) -> dict:
-    """cards: [{name, price, qty, pictures}] in the order buyers should see."""
+    """cards: [{name, price, qty, pictures}] in the order buyers should see. A 'single' template makes a listing of one card,
+    without a name list; its pictures are the listing's own."""
+    single = template.get("listing_kind") == "single"
     condition = {"conditionId": template["condition_id"]}
     if template.get("condition_descriptor_value"):
         condition["conditionDescriptors"] = [{"name": CONDITION_DESCRIPTOR_NAME, "values": [template["condition_descriptor_value"]]}]
@@ -98,14 +101,16 @@ def build_create_input(template: dict, cards: list[dict], specific_name: str = D
     if any(c["pictures"] for c in cards):
         variations["imagesVaryByTrait"] = {"traitName": specific_name, "traitValueImages": [
             {"traitValue": c["name"], "traitImageUrls": c["pictures"]} for c in cards if c["pictures"]]}
+    if single:
+        product["imageUrls"] = cards[0]["pictures"]
     return {
         "idempotencyKey": key or uuid.uuid4().hex.upper(), "marketplace": "EBAY_US",
         "options": {"operationMode": "VALIDATE" if check_only else "EXECUTE"},
         "listingItems": {"items": [
-            {"product": {"traits": [{"name": specific_name, "value": c["name"]}]},
+            {**({} if single else {"product": {"traits": [{"name": specific_name, "value": c["name"]}]}}),
              "itemTerms": {"availability": {"quantityAvailable": c["qty"]}, "pricingTerms": {"fixedPrice": f"{c['price']:.2f}"}}}
             for c in cards]},
-        "listingVariations": variations, "product": product,
+        **({} if single else {"listingVariations": variations}), "product": product,
         "listingTerms": {
             "listingFormat": "FIXED_PRICE", "lifecycleTerms": {"listingDurationInDays": template["listing_duration"]},
             "itemLocation": {"country": template["item_country"], "postalCode": template["item_postal_code"],
@@ -118,12 +123,15 @@ def build_create_input(template: dict, cards: list[dict], specific_name: str = D
 def check_plan(template: dict, cards: list[dict]) -> None:
     if len(cards) > MAX_CARDS:
         raise PushError(f"{len(cards)} cards are ready, eBay allows {MAX_CARDS} on one listing: move some to another template")
+    single = template.get("listing_kind") == "single"
+    if single and len(cards) != 1:
+        raise PushError(f"a single-card listing needs exactly one card, this one has {len(cards)}")
     names = [c["name"] for c in cards]
     twice = sorted({n for n in names if names.count(n) > 1})
     if twice:
         raise PushError(f"these names are used by more than one card: {', '.join(twice)}")
     for c in cards:
-        if not c["name"] or c["name"] != c["name"].strip() or len(c["name"]) > EBAY_VARIATION_VALUE_MAX_LEN:
+        if not single and (not c["name"] or c["name"] != c["name"].strip() or len(c["name"]) > EBAY_VARIATION_VALUE_MAX_LEN):
             raise PushError(f"{c['name']!r}: empty, has spaces around it, or is longer than {EBAY_VARIATION_VALUE_MAX_LEN} characters")
         if c["price"] <= 0 or c["qty"] < 1:
             raise PushError(f"{c['name']}: price {c['price']}, quantity {c['qty']}")
@@ -146,8 +154,11 @@ def _plan(cur, template_id: str, platform: str) -> tuple[dict, list[dict], list]
     queued = [dict(r) for r in cur.fetchall() if r["status"] == "queued"]
     cards = [{"row_id": str(r["row_id"]), "variant_id": str(r["variant_id"]), "price": round(float(r["resolved_price"] or 0), 2),
               "qty": _qty_for_new_card(r), "pictures": resolve_photo_urls(cur, r),
-              "name": r["custom_name"] or _render_variation_name(cur, r["variant_id"], template_id)}
+              "name": "" if template["listing_kind"] == "single" else r["custom_name"] or _render_variation_name(cur, r["variant_id"], template_id)}
              for r in queued if _qty_for_new_card(r) > 0]
+    if template["listing_kind"] == "single":       # the address with _57 is the full-size photo, _1 and _12 are small ones
+        for c in cards:
+            c["pictures"] = [re.sub(r"\$_\d+\.", "$_57.", u) for u in c["pictures"]]
     not_ready = [r for r in queued if _qty_for_new_card(r) < 1]
     if not cards:
         raise PushError(f"no ready cards to create a listing with ({len(not_ready)} queued but 0 available quantity)")
@@ -162,7 +173,7 @@ def _plan(cur, template_id: str, platform: str) -> tuple[dict, list[dict], list]
 def compare(expected: list[dict], title: str, live: dict) -> list[str]:
     """What is not as planned on the new listing."""
     wrong = [] if live["title"] == title else [f"title is {live['title']!r}"]
-    if live["menu"] != [c["name"] for c in expected]:
+    if live["menu"] != ([c["name"] for c in expected] if live["trait"] else []):
         wrong.append("the name list is not as planned")
     for c in expected:
         a = live["cards"].get(c["name"])

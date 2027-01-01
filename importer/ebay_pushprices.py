@@ -597,50 +597,9 @@ def push_prices(listing_id: str, account_num: int = 1, platform: str = "ebay",
               f"({len(resolved)} row(s) resolved, {len(skipped_ungated)} skipped as not synced) — nothing to push.")
             return summary
 
-        if template["listing_kind"] == "single":
-            if not changes:
-                p(f"[{listing_id}] single listing, no gated changes — nothing to push.")
-                return summary
-            change = changes[0]
-
-            p(f"  [single] {change['derived_label']}: ${change['resolved_price']:.2f}, "
-              f"qty -> {change['qty_to_push']} [{change['price_source']}]")
-
-            if dry_run:
-                p(f"[DRY-RUN] would push 1 change to {listing_id}")
-                return summary
-
-            token = get_user_token(account_num=account_num)
-            xml = f"""<?xml version="1.0" encoding="utf-8"?>
-<ReviseFixedPriceItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">
-  <RequesterCredentials>
-    <eBayAuthToken>{token}</eBayAuthToken>
-  </RequesterCredentials>
-  <Item>
-    <ItemID>{listing_id}</ItemID>
-    <StartPrice>{change['resolved_price']:.2f}</StartPrice>
-    <Quantity>{change['qty_to_push']}</Quantity>
-  </Item>
-</ReviseFixedPriceItemRequest>"""
-            _post("ReviseFixedPriceItem", xml, account_num=account_num)
-            # quantity_listed must track every push, not just pushed_qty — it's
-            # the only column resolve_listing_prices()'s shared-inventory
-            # subtraction reads to know how much of a variant another listing
-            # is currently holding. Missing here for a long time (found
-            # 2026-08-17): 9,197 active rows had drifted stale, silently
-            # making every OTHER listing that shares a card think more of it
-            # was available than actually was.
-            cur.execute(
-                "UPDATE platform_listings SET pushed_price = %s, pushed_qty = %s, quantity_listed = %s, "
-                "pushed_at = now(), "
-                "status = CASE WHEN status = 'delisted' THEN status "
-                "WHEN %s > 0 THEN 'active' ELSE 'out_of_stock' END WHERE id = %s",
-                (change["resolved_price"], change["qty_to_push"], change["qty_to_push"], change["qty_to_push"],
-                 change["platform_listing_id"]),
-            )
-            summary["pushed"] = 1
-            p(f"[{listing_id}] pushed 1 change.")
-            return summary
+        if template["listing_kind"] == "single":      # through the new Listing API, which reads the listing back
+            from importer.ebay_push_new import push_prices as push_new
+            return push_new(listing_id, account_num, platform, dry_run, quiet, promote_queued=False)
 
         # Multi-variation path
         item = fetch_item(listing_id, account_num=account_num)

@@ -88,10 +88,15 @@ class PushError(RuntimeError):
 # ── reading ───────────────────────────────────────────────────────────────────
 
 def snapshot(item: ET.Element) -> dict:
-    """{title, trait, menu: [names in order], cards: {name: {price, available, sold}}, pictures: {name: [picture ids]}}"""
+    """{title, trait, menu: [names in order], cards: {name: {price, available, sold}}, pictures: {name: [picture ids]}}
+    A listing of one card has no name list: trait None, menu [], and its card is named ''."""
     node = _find(item, "Variations")
     if node is None:
-        raise PushError("the live listing has only one card; this file handles listings with several cards")
+        sold, photos = get_quantity_sold(item), _find(item, "PictureDetails")
+        return {"title": _text(item, "Title"), "trait": None, "menu": [],
+                "cards": {"": {"price": float(_text(item, "StartPrice")), "sold": sold,
+                               "available": max(0, int(_text(item, "Quantity", "0")) - sold)}},
+                "pictures": {"": [_picture_key(u.text) for u in _findall(photos, "PictureURL")] if photos is not None else []}}
     menu = get_specifics_set(node)
     if len(menu) != 1:
         raise PushError(f"cards on this listing must have exactly one name field, found {list(menu)}")
@@ -182,7 +187,9 @@ def _token(account_num: int) -> str:
 def build_input(listing_id: str, trait: str, change: dict, live_pictures: dict = None) -> dict:
     """The updateListing input. live_pictures {name: [urls]} is only needed when pictures change or a card with a
     picture is added or removed, because eBay replaces the whole picture list with what is sent; without it the pictures are left alone."""
-    named = lambda name: {"product": {"traits": [{"name": trait, "value": name}]}}
+    if trait is None and (live_pictures is not None or change["add"] or change["remove"] or change["menu"]):
+        raise PushError("on a listing of one card only the price and the quantity can be changed here")
+    named = lambda name: {"product": {"traits": [{"name": trait, "value": name}]}} if trait else {}
     items = [{**named(n), "itemTerms": {"availability": {"quantityAvailable": c["qty"]},
                                         "pricingTerms": {"fixedPrice": f"{c['price']:.2f}"}}}
              for n, c in {**change["set"], **change["add"]}.items()]
@@ -324,8 +331,9 @@ def _menu_after(variations: ET.Element, trait: str, live: set) -> list[str]:
 
 def _sold_out_change(before: dict, sets: dict) -> dict:
     """The change for new prices and quantities. eBay itself drops a card that is set to 0 and never sold on this listing,
-    and leaves its name and picture behind, so such a card is taken off completely."""
-    off = [n for n, c in sets.items() if c["qty"] == 0 and before["cards"][n]["sold"] == 0]
+    and leaves its name and picture behind, so such a card is taken off completely. A listing of one card stays, out of
+    stock (the account's out-of-stock setting is on since 2027-01-01)."""
+    off = [] if before["trait"] is None else [n for n, c in sets.items() if c["qty"] == 0 and before["cards"][n]["sold"] == 0]
     return make_change(set_={n: c for n, c in sets.items() if n not in off}, remove=off,
                        menu=[n for n in before["menu"] if n in before["cards"] and n not in off] if off else None)
 
@@ -399,8 +407,8 @@ def push_prices(listing_id: str, account_num: int = 1, platform: str = "ebay", d
 
         # Which queued cards go live: the old function decides. dry_run=True only means that it sends nothing itself.
         promotions, writes, deleted = [], {}, set()
-        variations = prepare_variations_for_revise(item)
-        if promote_queued:
+        variations = prepare_variations_for_revise(item) if before["trait"] else None
+        if promote_queued and before["trait"]:
             usable = [{**r, "available_qty": 0} if r["status"] == "queued" and _qty_for_new_card(r) < 1 else r for r in resolved]
             promotions, pending, _, _, deleted = _do_promotions(cur, template, platform, listing_id, account_num, usable,
                                                                 variations, quiet=True, dry_run=True)
@@ -721,7 +729,7 @@ def revise_multiple_variation_qty(listing_id: str, changes: list[dict], account_
                 refuse(pl_id, "quantity can't be negative")
             elif price is not None and round(float(price), 2) <= 0:
                 refuse(pl_id, "price must be positive")
-            elif not name:
+            elif not name and before["trait"]:
                 refuse(pl_id, "no external_id on this row — can't locate the live variation")
             elif live is None:
                 refuse(pl_id, f"variation {name!r} not found live — mismatch, needs manual reconcile in Seller Hub")

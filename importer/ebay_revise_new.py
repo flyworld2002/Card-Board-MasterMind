@@ -74,12 +74,7 @@ def _merge_specifics(live: dict, saved: dict) -> dict:
 
 def _cards(item: ET.Element) -> dict:
     """ebay_push_new.snapshot, also for a listing with one card."""
-    if _find(item, "Variations") is not None:
-        return push.snapshot(item)
-    sold = get_quantity_sold(item)
-    return {"title": _text(item, "Title"), "trait": None, "menu": [], "pictures": {},
-            "cards": {"the card": {"price": float(_text(item, "StartPrice")), "sold": sold,
-                                   "available": max(0, int(_text(item, "Quantity", "0")) - sold)}}}
+    return push.snapshot(item)
 
 
 def build_input(listing_id: str, new: dict, live: dict) -> dict:
