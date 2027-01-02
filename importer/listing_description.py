@@ -39,10 +39,13 @@ SPECIAL = {
     "Rarity - ME Double Rares": ("Mega Evolution ex", "Mega Evolution", "Double Rare"),
     "Rarity - SV Full Arts": ("Scarlet & Violet Full Arts", "Scarlet & Violet", "Ultra Rare"),
     "Rarity - ME Full Arts": ("Mega Evolution Full Arts", "Mega Evolution", "Ultra Rare"),
+    "Rarity - SV Holos": ("Scarlet & Violet Holos", "Scarlet & Violet", "Holo"),
     "2023 Classic Decks": ("Pokemon TCG Classic", None, "Classic Deck holos"),
     "2023 McDonald's": ("McDonald's 2023 Match & Battle", None, "Promos"),
     "Pokemon - Pikachu": ("Pikachu", None, "30th Celebration, 151, Promos and more"),
     "Pokemon - Eevee Family": ("Eevee & Evolutions", None, "Prismatic Evolutions, 151, Promos and more"),
+    "Pokemon - Snorlax": ("Snorlax", None, "Promos, 151, 30th Celebration and more"),
+    "Pokemon - Charizard": ("Charizard", None, "Charizard ex, Promos, 151 and more"),
     "Artist - Komiya": ("Tomokazu Komiya", None, "cards illustrated by Tomokazu Komiya"),
 }
 # buttons that are not a normal set: listing -> (section, words on the button, picture). "sets" = last in its own era's sets only (promos),
